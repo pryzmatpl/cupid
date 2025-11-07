@@ -14,7 +14,6 @@ memmap2 = "0.9"
 anyhow = "1.0"
 clap = { version = "4.0", features = ["derive"] }
 rayon = "1.8"                # Parallel expert dispatch (24 threads)
-candle-kernels = "0.6"       # AVX2 matmuls for Threadripper
 
 [dev-dependencies]
 criterion = "0.5"            # For inference benchmarks
