@@ -72,15 +72,20 @@ Eigen::VectorXf DecoderLayer::forward(Eigen::VectorXf h, KVCache& kv) {
 // KimiModel implementation
 KimiModel::KimiModel() : config_() {
     // Initialize with defaults
-    std::size_t experts_per_shard = 12;  // 384 experts / 32 shards
+    // Calculate experts per shard: 384 experts / 62 shards ≈ 6.2, use 6-7 per shard
+    std::size_t experts_per_shard = 6;  // Approximate distribution
     memory_ = std::make_shared<TieredMemory>(
-        std::filesystem::path("."),
+        std::filesystem::path("models/Kimi-K2-Thinking"),
         experts_per_shard,
         32  // Keep top 32 experts in RAM
     );
 }
 
 void KimiModel::load(const std::filesystem::path& dir) {
+    // Update memory to use the provided directory
+    std::size_t experts_per_shard = 6;
+    memory_ = std::make_shared<TieredMemory>(dir, experts_per_shard, 32);
+    
     // Load config.json
     std::filesystem::path config_path = dir / "config.json";
     if (std::filesystem::exists(config_path)) {
@@ -101,8 +106,22 @@ void KimiModel::load(const std::filesystem::path& dir) {
         if (config_json.contains("num_attention_heads")) {
             config_.num_attention_heads = config_json["num_attention_heads"];
         }
-        if (config_json.contains("num_experts")) {
+        if (config_json.contains("n_routed_experts")) {
+            config_.num_experts = config_json["n_routed_experts"];
+        } else if (config_json.contains("num_experts")) {
             config_.num_experts = config_json["num_experts"];
+        }
+        if (config_json.contains("num_experts_per_tok")) {
+            config_.num_experts_per_tok = config_json["num_experts_per_tok"];
+        }
+        if (config_json.contains("moe_intermediate_size")) {
+            config_.intermediate_size = config_json["moe_intermediate_size"];
+        }
+        if (config_json.contains("rms_norm_eps")) {
+            config_.rms_norm_eps = config_json["rms_norm_eps"];
+        }
+        if (config_json.contains("rope_theta")) {
+            config_.rope_theta = config_json["rope_theta"];
         }
     }
     

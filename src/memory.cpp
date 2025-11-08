@@ -77,8 +77,8 @@ TieredMemory::TieredMemory(const std::filesystem::path& shard_dir,
     : l1_cache_(cache_size)
     , shard_dir_(shard_dir)
     , experts_per_shard_(experts_per_shard)
-    , num_shards_(32)
-    , max_cache_size_(cache_size) {  // 384 experts / 12 per shard = 32 shards
+    , num_shards_(62)  // Actual number of shards in Kimi-K2-Thinking
+    , max_cache_size_(cache_size) {
 }
 
 std::pair<void*, std::size_t> TieredMemory::get_shard_mmap(std::size_t shard_id) {

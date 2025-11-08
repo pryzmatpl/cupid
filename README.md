@@ -32,10 +32,15 @@ See [QUICKSTART.md](QUICKSTART.md) for immediate build instructions.
 
 # Run
 ./build/bin/kimi-cpu-infer \
-    --model-dir /mnt/nvme/kimi \
+    --model-dir models/Kimi-K2-Thinking \
     --prompt "You are Kimi, an AI assistant." \
     --max-tokens 512 \
     --num-threads 24
+
+# Or use default path (models/Kimi-K2-Thinking)
+./build/bin/kimi-cpu-infer \
+    --prompt "You are Kimi, an AI assistant." \
+    --max-tokens 512
 ```
 
 ## Build Requirements

@@ -34,10 +34,15 @@ cmake --build . --config Release
 
 ```bash
 ./build/bin/kimi-cpu-infer \
-    --model-dir /mnt/nvme/kimi \
+    --model-dir models/Kimi-K2-Thinking \
     --prompt "You are Kimi, an AI assistant." \
     --max-tokens 512 \
     --num-threads 24
+
+# Or use default path
+./build/bin/kimi-cpu-infer \
+    --prompt "You are Kimi, an AI assistant." \
+    --max-tokens 512
 ```
 
 ## What's Different from Rust?
