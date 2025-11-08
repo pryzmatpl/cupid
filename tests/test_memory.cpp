@@ -8,10 +8,11 @@
 using namespace kimi;
 
 // Helper to create test safetensors file
-void create_test_shard(const std::filesystem::path& path) {
+static void create_test_shard(const std::filesystem::path& path) {
     std::string json = R"({"test": {"dtype": "F32", "shape": [10, 10], "data_offsets": [0, 400]}})";
     std::uint64_t header_len = json.size();
     
+    std::filesystem::create_directories(path.parent_path());
     std::ofstream ofs(path, std::ios::binary);
     ofs.write(reinterpret_cast<const char*>(&header_len), 8);
     ofs.write(json.data(), json.size());
@@ -36,8 +37,8 @@ TEST(TieredMemoryTest, LoadExpert_CacheHit) {
     
     TieredMemory memory(test_dir, 12, 32);
     
-    // Create a test shard
-    create_test_shard(test_dir / "model-00001-of-00032.safetensors");
+    // Create a test shard (62 shards total)
+    create_test_shard(test_dir / "model-00001-of-00062.safetensors");
     
     // First load should cache
     const Int4Weight* expert1 = memory.load_expert(0);
@@ -56,7 +57,7 @@ TEST(TieredMemoryTest, LoadExpert_LRU_Eviction) {
     
     TieredMemory memory(test_dir, 12, 2);  // Small cache
     
-    create_test_shard(test_dir / "model-00001-of-00032.safetensors");
+    create_test_shard(test_dir / "model-00001-of-00062.safetensors");
     
     // Load 3 experts (exceeds cache size)
     const Int4Weight* e1 = memory.load_expert(0);
@@ -80,7 +81,8 @@ TEST(TieredMemoryTest, PrefetchExperts) {
     std::filesystem::create_directories(test_dir);
     
     TieredMemory memory(test_dir, 12, 32);
-    create_test_shard(test_dir / "model-00001-of-00032.safetensors");
+    create_test_shard(test_dir / "model-00001-of-00062.safetensors");
+    create_test_shard(test_dir / "model-00002-of-00062.safetensors");
     
     std::vector<std::size_t> expert_ids = {0, 1, 2};
     memory.prefetch_experts(expert_ids);

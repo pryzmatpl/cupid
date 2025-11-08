@@ -73,13 +73,13 @@ private:
     mutable std::shared_mutex mmap_mutex_;
     std::size_t max_cache_size_;
     std::size_t num_shards_;
+    std::filesystem::path shard_dir_;
+    std::size_t experts_per_shard_;
     // Use a type-erased deleter for platform-specific cleanup
     struct MmapDeleter {
         void operator()(void* ptr) const;
     };
     std::unordered_map<std::size_t, std::pair<std::unique_ptr<void, MmapDeleter>, std::size_t>> l2_mmaps_;  // mmap_ptr, file_size
-    std::filesystem::path shard_dir_;
-    std::size_t experts_per_shard_;
     
     /// Load shard mmap (lazy, thread-safe), returns (ptr, file_size)
     std::pair<void*, std::size_t> get_shard_mmap(std::size_t shard_id);

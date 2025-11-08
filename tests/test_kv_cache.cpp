@@ -32,7 +32,7 @@ TEST(KVCacheTest, AppendMultiple) {
 }
 
 TEST(KVCacheTest, GetRange) {
-    KVCache kv(1000);
+    KVCache kv(1000, 128);  // Specify hidden_size
     Eigen::VectorXf k = Eigen::VectorXf::Ones(128);
     Eigen::VectorXf v = Eigen::VectorXf::Constant(128, 2.0f);
     

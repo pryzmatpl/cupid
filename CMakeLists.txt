@@ -144,7 +144,7 @@ if(BUILD_TESTS)
     if(GTest_FOUND)
         enable_testing()
         
-        # Test sources
+        # Test sources (exclude main.cpp from test build)
         set(TEST_SOURCES
             tests/test_main.cpp
             tests/test_quantization.cpp
@@ -158,7 +158,18 @@ if(BUILD_TESTS)
             tests/test_model.cpp
         )
         
-        add_executable(${PROJECT_NAME}-test ${TEST_SOURCES} ${SOURCES} ${HEADERS})
+        # Source files without main.cpp
+        set(TEST_LIB_SOURCES
+            src/model.cpp
+            src/memory.cpp
+            src/attention.cpp
+            src/moe.cpp
+            src/safetensors.cpp
+            src/rope.cpp
+            src/tokenizer.cpp
+        )
+        
+        add_executable(${PROJECT_NAME}-test ${TEST_SOURCES} ${TEST_LIB_SOURCES} ${HEADERS})
         
         target_link_libraries(${PROJECT_NAME}-test PRIVATE
             GTest::gtest
