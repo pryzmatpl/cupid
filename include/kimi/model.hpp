@@ -54,6 +54,11 @@ public:
                              int max_tokens,
                              int threads);
     
+    /// Chat mode: generate with persistent KV cache
+    GenerationOutput chat(const std::string& user_input,
+                         KVCache& kv_cache,
+                         int max_tokens = 512);
+    
     /// Sample next token (top-p sampling) - public for testing
     int sample_top_p(const Eigen::VectorXf& logits, float top_p = 0.9f) const;
 

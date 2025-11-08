@@ -244,4 +244,65 @@ GenerationOutput KimiModel::generate(const std::string& prompt, int max_tokens, 
     return {text, output_ids};
 }
 
+GenerationOutput KimiModel::chat(const std::string& user_input, KVCache& kv_cache, int max_tokens) {
+    // Format as chat prompt (simple format: "User: {input}\nAssistant: ")
+    std::string prompt = "User: " + user_input + "\nAssistant: ";
+    
+    // Tokenize
+    kimi::Tokenizer tokenizer;
+    std::vector<int> input_ids = tokenizer.encode(prompt);
+    
+    // Process input tokens (prefill) - continue from existing KV cache
+    if (input_ids.empty()) {
+        return {"", {}};
+    }
+    
+    // Start with first token
+    Eigen::VectorXf h = embed_.row(input_ids[0]).cast<float>();
+    
+    // Process remaining input tokens through layers
+    for (std::size_t i = 1; i < input_ids.size(); ++i) {
+        // Forward through layers
+        for (auto& layer : layers_) {
+            h = layer.forward(h, kv_cache);
+        }
+    }
+    
+    std::vector<int> output_ids;
+    output_ids.reserve(max_tokens);
+    
+    // Generation loop
+    for (int step = 0; step < max_tokens; ++step) {
+        // Forward through all layers
+        for (auto& layer : layers_) {
+            h = layer.forward(h, kv_cache);
+        }
+        
+        // Final RMSNorm
+        Eigen::VectorXf logits = final_norm_(h);
+        
+        // LM head
+        logits = lm_head_.transpose() * logits;
+        
+        // Sample next token
+        int next_id = sample_top_p(logits, 0.9f);
+        output_ids.push_back(next_id);
+        
+        // Stop on EOS or newline (simple stop condition)
+        if (next_id == tokenizer.eos_id() || 
+            next_id >= static_cast<int>(config_.vocab_size) ||
+            (step > 0 && next_id == static_cast<int>('\n'))) {
+            break;
+        }
+        
+        // Feed back as next input
+        h = embed_.row(next_id).cast<float>();
+    }
+    
+    // Decode
+    std::string text = tokenizer.decode(output_ids);
+    
+    return {text, output_ids};
+}
+
 }  // namespace kimi
