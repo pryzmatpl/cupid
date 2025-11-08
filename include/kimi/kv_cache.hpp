@@ -12,11 +12,11 @@ namespace kimi {
 /// Paged KV Cache: recent 32k tokens in RAM, older pages spilled to NVMe
 class KVCache {
 public:
-    KVCache(std::size_t capacity = 32 * 1024)
+    KVCache(std::size_t capacity = 32 * 1024, std::size_t hidden_size = 7168)
         : capacity_(capacity), current_size_(0) {
         // Pre-allocate RAM buffer for recent tokens
-        k_cache_ = std::make_shared<Tensor2D<float>>(capacity, 7168);  // [seq_len, hidden]
-        v_cache_ = std::make_shared<Tensor2D<float>>(capacity, 7168);
+        k_cache_ = std::make_shared<Tensor2D<float>>(capacity, hidden_size);  // [seq_len, hidden]
+        v_cache_ = std::make_shared<Tensor2D<float>>(capacity, hidden_size);
     }
     
     /// Append new K, V vectors

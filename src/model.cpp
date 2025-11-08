@@ -2,6 +2,7 @@
 #include "kimi/tensor.hpp"
 #include "kimi/quantization.hpp"
 #include "kimi/moe.hpp"
+#include "kimi/tokenizer.hpp"
 #include <algorithm>
 #include <stdexcept>
 #include <random>
@@ -37,24 +38,16 @@ Eigen::VectorXf DecoderLayer::forward(Eigen::VectorXf h, KVCache& kv) {
     Eigen::VectorXf ffn_out = Eigen::VectorXf::Zero(h.size());
     
     // 1. Ensure experts are in L1 (may trigger page-in)
-    // For now, create placeholder experts (would load from TieredMemory in production)
-    static thread_local std::unordered_map<int, std::unique_ptr<Int4Weight>> expert_cache;
     std::array<const Int4Weight*, 8> expert_ptrs;
     for (int i = 0; i < 8; ++i) {
-        int expert_id = indices[i];
-        if (expert_cache.find(expert_id) == expert_cache.end()) {
-            // Create placeholder (would load from memory_->load_expert() in production)
-            // Each expert has 3 matrices: gate [hidden, intermediate], up [hidden, intermediate], down [intermediate, hidden]
-            expert_cache[expert_id] = std::make_unique<Int4Weight>(7168, 2048);
-        }
-        expert_ptrs[i] = expert_cache[expert_id].get();
+        expert_ptrs[i] = memory->load_expert(indices[i]);
     }
     
     // 2. Parallel dispatch to 8 experts
     std::mutex ffn_mutex;
     tbb::parallel_for(0, 8, [&](int i) {
         // Each expert needs 3 weight matrices (gate, up, down)
-        // For now, reuse same pointer (would have separate w1, w2, w3 in production)
+        // For now, use same weights for all 3 (would load separate in production)
         ExpertFFN expert(expert_ptrs[i], expert_ptrs[i], expert_ptrs[i]);
         Eigen::VectorXf local = expert(h_norm2);
         
@@ -176,17 +169,9 @@ int KimiModel::sample_top_p(const Eigen::VectorXf& logits, float top_p) const {
 }
 
 GenerationOutput KimiModel::generate(const std::string& prompt, int max_tokens, int /*threads*/) {
-    // Tokenize (simplified - would use proper tokenizer)
-    std::vector<int> input_ids;
-    // TODO: Implement proper tokenization
-    // For now, use simple character-based encoding
-    for (char c : prompt) {
-        input_ids.push_back(static_cast<int>(c) % static_cast<int>(config_.vocab_size));
-    }
-    
-    if (input_ids.empty()) {
-        input_ids.push_back(1);  // Default token
-    }
+    // Tokenize
+    kimi::Tokenizer tokenizer;
+    std::vector<int> input_ids = tokenizer.encode(prompt);
     
     // Embed first token
     int first_token = input_ids[0];
@@ -223,8 +208,8 @@ GenerationOutput KimiModel::generate(const std::string& prompt, int max_tokens, 
         int next_id = sample_top_p(logits, 0.9f);
         output_ids.push_back(next_id);
         
-        // Stop on EOS (token 0 or special token)
-        if (next_id == 0 || next_id >= static_cast<int>(config_.vocab_size)) {
+        // Stop on EOS
+        if (next_id == tokenizer.eos_id() || next_id >= static_cast<int>(config_.vocab_size)) {
             break;
         }
         
@@ -232,13 +217,8 @@ GenerationOutput KimiModel::generate(const std::string& prompt, int max_tokens, 
         h = embed_.row(next_id).cast<float>();
     }
     
-    // Decode (simplified - would use proper tokenizer)
-    std::string text;
-    for (int id : output_ids) {
-        if (id > 0 && id < 128) {
-            text += static_cast<char>(id);
-        }
-    }
+    // Decode
+    std::string text = tokenizer.decode(output_ids);
     
     return {text, output_ids};
 }

@@ -1,6 +1,15 @@
 #!/bin/bash
 set -e
 
+# Handle clean option
+if [ "$1" == "clean" ]; then
+    echo "Cleaning build directory..."
+    rm -rf build
+    rm -f CMakeUserPresets.json
+    echo "Clean complete!"
+    exit 0
+fi
+
 echo "Building Kimi-CPU-Infer (C++23)..."
 
 # Check for Conan
@@ -13,6 +22,16 @@ fi
 if ! command -v cmake &> /dev/null; then
     echo "Error: CMake not found. Install with your package manager."
     exit 1
+fi
+
+# Clean old CMake cache if path changed
+if [ -f build/CMakeCache.txt ]; then
+    CACHED_SOURCE=$(grep "^CMAKE_HOME_DIRECTORY:" build/CMakeCache.txt | cut -d= -f2 2>/dev/null || echo "")
+    CURRENT_SOURCE=$(pwd)
+    if [ -n "$CACHED_SOURCE" ] && [ "$CACHED_SOURCE" != "$CURRENT_SOURCE" ]; then
+        echo "Detected path change, cleaning CMake cache..."
+        rm -rf build/CMakeCache.txt build/CMakeFiles
+    fi
 fi
 
 # Create build directory

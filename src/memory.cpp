@@ -1,10 +1,12 @@
 #include "kimi/memory.hpp"
+#include "kimi/safetensors.hpp"
 #include <algorithm>
 #include <fstream>
 #include <stdexcept>
 #include <tbb/parallel_for.h>
 #include <tbb/blocked_range.h>
 #include <cstring>
+#include <list>
 
 #ifdef _WIN32
 #include <windows.h>
@@ -29,17 +31,15 @@ void TieredMemory::MmapDeleter::operator()(void* ptr) const {
 #endif
 }
 
-// ExpertCache implementation
+// ExpertCache implementation (kept for compatibility, but not used)
 ExpertCache::ExpertCache(std::size_t max_size)
     : max_size_(max_size) {
 }
 
 TensorPtr<float> ExpertCache::get(std::size_t expert_id) {
     std::unique_lock<std::shared_mutex> lock(mutex_);
-    
     auto it = cache_.find(expert_id);
     if (it != cache_.end()) {
-        // Update LRU order
         auto order_it = std::find(access_order_.begin(), access_order_.end(), expert_id);
         if (order_it != access_order_.end()) {
             access_order_.erase(order_it);
@@ -52,24 +52,19 @@ TensorPtr<float> ExpertCache::get(std::size_t expert_id) {
 
 void ExpertCache::insert(std::size_t expert_id, TensorPtr<float> weights) {
     std::unique_lock<std::shared_mutex> lock(mutex_);
-    
     if (cache_.size() >= max_size_) {
         evict_lru();
     }
-    
-    // Update LRU order
     auto order_it = std::find(access_order_.begin(), access_order_.end(), expert_id);
     if (order_it != access_order_.end()) {
         access_order_.erase(order_it);
     }
     access_order_.push_back(expert_id);
-    
     cache_[expert_id] = weights;
 }
 
 void ExpertCache::evict_lru() {
     if (access_order_.empty()) return;
-    
     std::size_t lru_id = access_order_.front();
     cache_.erase(lru_id);
     access_order_.erase(access_order_.begin());
@@ -82,15 +77,16 @@ TieredMemory::TieredMemory(const std::filesystem::path& shard_dir,
     : l1_cache_(cache_size)
     , shard_dir_(shard_dir)
     , experts_per_shard_(experts_per_shard)
-    , num_shards_(32) {  // 384 experts / 12 per shard = 32 shards
+    , num_shards_(32)
+    , max_cache_size_(cache_size) {  // 384 experts / 12 per shard = 32 shards
 }
 
-void* TieredMemory::get_shard_mmap(std::size_t shard_id) {
+std::pair<void*, std::size_t> TieredMemory::get_shard_mmap(std::size_t shard_id) {
     std::unique_lock<std::shared_mutex> lock(mmap_mutex_);
     
     auto it = l2_mmaps_.find(shard_id);
     if (it != l2_mmaps_.end()) {
-        return it->second.get();
+        return {it->second.first.get(), it->second.second};
     }
     
     // Lazy load shard
@@ -115,6 +111,13 @@ void* TieredMemory::get_shard_mmap(std::size_t shard_id) {
         throw std::runtime_error("Failed to open shard file");
     }
     
+    LARGE_INTEGER file_size_li;
+    if (!GetFileSizeEx(hFile, &file_size_li)) {
+        CloseHandle(hFile);
+        throw std::runtime_error("Failed to get file size");
+    }
+    std::size_t file_size = static_cast<std::size_t>(file_size_li.QuadPart);
+    
     HANDLE hMapping = CreateFileMapping(hFile, nullptr, PAGE_READONLY, 0, 0, nullptr);
     if (hMapping == nullptr) {
         CloseHandle(hFile);
@@ -130,7 +133,7 @@ void* TieredMemory::get_shard_mmap(std::size_t shard_id) {
     }
     
     // Store with MmapDeleter
-    l2_mmaps_[shard_id] = std::unique_ptr<void, MmapDeleter>(mmap_ptr, MmapDeleter{});
+    l2_mmaps_[shard_id] = {std::unique_ptr<void, MmapDeleter>(mmap_ptr, MmapDeleter{}), file_size};
 #else
     int fd = open(shard_path.c_str(), O_RDONLY);
     if (fd < 0) {
@@ -145,37 +148,87 @@ void* TieredMemory::get_shard_mmap(std::size_t shard_id) {
         throw std::runtime_error("Failed to mmap shard file");
     }
     
-    // Store with MmapDeleter (simplified - in production would track size)
-    l2_mmaps_[shard_id] = std::unique_ptr<void, MmapDeleter>(mmap_ptr, MmapDeleter{});
+    // Store with MmapDeleter and file size
+    l2_mmaps_[shard_id] = {std::unique_ptr<void, MmapDeleter>(mmap_ptr, MmapDeleter{}), file_size};
 #endif
     
-    return mmap_ptr;
+    return {mmap_ptr, file_size};
 }
 
-TensorPtr<float> TieredMemory::parse_expert_from_mmap(void* mmap_ptr, std::size_t expert_in_shard) {
-    // Simplified: In production, would parse safetensors format
-    // For now, return placeholder
-    // TODO: Implement safetensors parsing
-    return zeros<float>(2048, 7168);  // Placeholder
+std::unique_ptr<Int4Weight> TieredMemory::parse_expert_from_mmap(void* mmap_ptr, std::size_t file_size, std::size_t expert_in_shard) {
+    const std::uint8_t* data = static_cast<const std::uint8_t*>(mmap_ptr);
+    auto entries = parse_safetensors_header(data, file_size);
+    
+    // Find expert weights (gate, up, down projections)
+    // Pattern: layers.{layer_idx}.mlp.experts.{expert_idx}.gate_proj.weight
+    std::string gate_key, up_key, down_key;
+    for (const auto& [name, entry] : entries) {
+        if (name.find("experts." + std::to_string(expert_in_shard) + ".gate_proj") != std::string::npos) {
+            gate_key = name;
+        } else if (name.find("experts." + std::to_string(expert_in_shard) + ".up_proj") != std::string::npos) {
+            up_key = name;
+        } else if (name.find("experts." + std::to_string(expert_in_shard) + ".down_proj") != std::string::npos) {
+            down_key = name;
+        }
+    }
+    
+    if (gate_key.empty() || up_key.empty() || down_key.empty()) {
+        // Fallback: create placeholder
+        return std::make_unique<Int4Weight>(7168, 2048);
+    }
+    
+    // Extract gate_proj weights (use as representative)
+    auto gate_entry = entries[gate_key];
+    auto gate_data = extract_tensor_data(data, file_size, gate_entry);
+    
+    // Create Int4Weight (assuming weights are already quantized)
+    std::size_t rows = gate_entry.shape[0];
+    std::size_t cols = gate_entry.shape.size() > 1 ? gate_entry.shape[1] : 1;
+    auto weight = std::make_unique<Int4Weight>(rows, cols);
+    
+    // Copy data (assuming it's already in int4 packed format)
+    std::size_t packed_size = (rows * cols + 1) / 2;
+    if (gate_data.size() >= packed_size) {
+        std::memcpy(weight->data.data(), gate_data.data(), std::min(packed_size, gate_data.size()));
+    }
+    
+    return weight;
 }
 
-TensorPtr<float> TieredMemory::load_expert(std::size_t expert_id) {
+const Int4Weight* TieredMemory::load_expert(std::size_t expert_id) {
+    std::unique_lock<std::shared_mutex> lock(cache_mutex_);
+    
     // Check L1 cache first
-    if (auto cached = l1_cache_.get(expert_id)) {
-        return cached;
+    auto it = l1_cache_.find(expert_id);
+    if (it != l1_cache_.end()) {
+        // Update LRU
+        lru_order_.remove(expert_id);
+        lru_order_.push_back(expert_id);
+        return it->second.get();
+    }
+    
+    // Evict LRU if cache is full
+    if (l1_cache_.size() >= max_cache_size_) {
+        if (!lru_order_.empty()) {
+            std::size_t lru_id = lru_order_.front();
+            lru_order_.pop_front();
+            l1_cache_.erase(lru_id);
+        }
     }
     
     // Load from L2 (mmap)
     std::size_t shard_id = expert_id / experts_per_shard_;
     std::size_t expert_in_shard = expert_id % experts_per_shard_;
     
-    void* mmap_ptr = get_shard_mmap(shard_id);
-    auto weights = parse_expert_from_mmap(mmap_ptr, expert_in_shard);
+    auto [mmap_ptr, file_size] = get_shard_mmap(shard_id);
+    auto weights = parse_expert_from_mmap(mmap_ptr, file_size, expert_in_shard);
     
     // Insert into L1 cache
-    l1_cache_.insert(expert_id, weights);
+    const Int4Weight* ptr = weights.get();
+    l1_cache_[expert_id] = std::move(weights);
+    lru_order_.push_back(expert_id);
     
-    return weights;
+    return ptr;
 }
 
 void TieredMemory::prefetch_experts(const std::vector<std::size_t>& expert_ids) {

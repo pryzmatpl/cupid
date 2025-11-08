@@ -19,11 +19,7 @@ MlaAttention::MlaAttention(const KimiConfig& config)
     wo_ = Eigen::MatrixXf::Zero(config.hidden_size, config.hidden_size);
 }
 
-Eigen::VectorXf MlaAttention::apply_rope(const Eigen::VectorXf& tensor, std::size_t pos) const {
-    // Simplified RoPE - in production would apply proper rotary embeddings
-    // For now, return as-is (would need position-dependent rotation)
-    return tensor;
-}
+// RoPE implementation moved to rope.cpp
 
 Eigen::VectorXf MlaAttention::compute_attention(const Eigen::VectorXf& q,
                                                 const Eigen::VectorXf& k,

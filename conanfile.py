@@ -45,12 +45,21 @@ class KimiCpuInferRecipe(ConanFile):
         # Threading and parallel execution
         self.requires("onetbb/2021.12.0")  # Intel TBB for parallel algorithms (newer package name)
         
+        # Testing framework (optional)
+        # Note: test_requires only works in test() method, so we add conditionally
+        if self._should_build_tests():
+            self.requires("gtest/1.14.0", visible=False)
+        
         # Benchmarking (optional, for dev)
         # Only include benchmark in dev dependencies, not required for build
         # Users can add it manually if needed: conan install benchmark/1.8.3@
         
         # Memory mapping: Use std::filesystem and platform-specific APIs
         # No external dependency needed - C++23 standard library + platform APIs
+    
+    def _should_build_tests(self):
+        # Check if tests should be built (default: yes)
+        return True
         
     def build_requirements(self):
         self.tool_requires("cmake/[>=3.25]")

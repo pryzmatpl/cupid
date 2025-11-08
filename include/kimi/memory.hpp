@@ -8,7 +8,10 @@
 #include <string>
 #include <filesystem>
 #include <cstdint>
+#include <list>
 #include "tensor.hpp"
+#include "quantization.hpp"
+#include "safetensors.hpp"
 
 namespace kimi {
 
@@ -57,29 +60,32 @@ public:
     TieredMemory& operator=(TieredMemory&&) = default;
     
     /// Load expert from L2 (NVMe) into L1 (RAM) cache
-    /// Returns shared_ptr for automatic memory management
-    TensorPtr<float> load_expert(std::size_t expert_id);
+    /// Returns Int4Weight pointer (cached)
+    const Int4Weight* load_expert(std::size_t expert_id);
     
     /// Prefetch next N experts in parallel using TBB
     void prefetch_experts(const std::vector<std::size_t>& expert_ids);
 
 private:
-    ExpertCache l1_cache_;
+    std::unordered_map<std::size_t, std::unique_ptr<Int4Weight>> l1_cache_;
+    mutable std::shared_mutex cache_mutex_;
+    std::list<std::size_t> lru_order_;
+    std::size_t max_cache_size_;
     mutable std::shared_mutex mmap_mutex_;
     // Use a type-erased deleter for platform-specific cleanup
     struct MmapDeleter {
         void operator()(void* ptr) const;
     };
-    std::unordered_map<std::size_t, std::unique_ptr<void, MmapDeleter>> l2_mmaps_;
+    std::unordered_map<std::size_t, std::pair<std::unique_ptr<void, MmapDeleter>, std::size_t>> l2_mmaps_;  // mmap_ptr, file_size
     std::filesystem::path shard_dir_;
     std::size_t experts_per_shard_;
     std::size_t num_shards_;
     
-    /// Load shard mmap (lazy, thread-safe)
-    void* get_shard_mmap(std::size_t shard_id);
+    /// Load shard mmap (lazy, thread-safe), returns (ptr, file_size)
+    std::pair<void*, std::size_t> get_shard_mmap(std::size_t shard_id);
     
-    /// Parse safetensors and extract expert weights
-    TensorPtr<float> parse_expert_from_mmap(void* mmap_ptr, std::size_t expert_in_shard);
+    /// Parse safetensors and extract expert weights as Int4Weight
+    std::unique_ptr<Int4Weight> parse_expert_from_mmap(void* mmap_ptr, std::size_t file_size, std::size_t expert_in_shard);
 };
 
 }  // namespace kimi

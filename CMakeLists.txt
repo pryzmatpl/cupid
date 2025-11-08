@@ -84,6 +84,9 @@ set(SOURCES
     src/memory.cpp
     src/attention.cpp
     src/moe.cpp
+    src/safetensors.cpp
+    src/rope.cpp
+    src/tokenizer.cpp
 )
 
 # Headers
@@ -97,6 +100,8 @@ set(HEADERS
     include/kimi/norm.hpp
     include/kimi/kv_cache.hpp
     include/kimi/quantization.hpp
+    include/kimi/safetensors.hpp
+    include/kimi/tokenizer.hpp
 )
 
 # Executable
@@ -131,6 +136,55 @@ endif()
 
 # Install
 install(TARGETS ${PROJECT_NAME} DESTINATION bin)
+
+# Testing
+option(BUILD_TESTS "Build test suite" ON)
+if(BUILD_TESTS)
+    find_package(GTest QUIET)
+    if(GTest_FOUND)
+        enable_testing()
+        
+        # Test sources
+        set(TEST_SOURCES
+            tests/test_main.cpp
+            tests/test_quantization.cpp
+            tests/test_norm.cpp
+            tests/test_kv_cache.cpp
+            tests/test_attention.cpp
+            tests/test_moe.cpp
+            tests/test_safetensors.cpp
+            tests/test_tokenizer.cpp
+            tests/test_memory.cpp
+            tests/test_model.cpp
+        )
+        
+        add_executable(${PROJECT_NAME}-test ${TEST_SOURCES} ${SOURCES} ${HEADERS})
+        
+        target_link_libraries(${PROJECT_NAME}-test PRIVATE
+            GTest::gtest
+            GTest::gtest_main
+            GTest::gmock
+            Eigen3::Eigen
+            CLI11::CLI11
+            nlohmann_json::nlohmann_json
+            TBB::tbb
+        )
+        
+        if(PLATFORM_LINUX)
+            target_link_libraries(${PROJECT_NAME}-test PRIVATE pthread stdc++fs)
+        endif()
+        
+        if(PLATFORM_MACOS)
+            target_link_libraries(${PROJECT_NAME}-test PRIVATE c++abi)
+        endif()
+        
+        add_test(NAME ${PROJECT_NAME}-test COMMAND ${PROJECT_NAME}-test)
+        
+        message(STATUS "Tests enabled: ${PROJECT_NAME}-test")
+    else()
+        message(WARNING "GTest not found. Install with: conan install gtest/1.14.0@ --build=missing")
+    endif()
+endif()
 
 # Benchmark executable (optional)
 option(BUILD_BENCHMARKS "Build benchmark suite" OFF)
