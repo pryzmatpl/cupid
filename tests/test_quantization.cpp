@@ -70,3 +70,4 @@ TEST(Int4WeightTest, DequantMatmul_DimensionMismatch) {
     EXPECT_THROW(Int4Weight::dequant_matmul(x, &weight), std::runtime_error);
 }
 
+

@@ -11,13 +11,13 @@
 int main(int argc, char** argv) {
     CLI::App app{"Kimi-CPU-Infer – 1T MoE on Threadripper"};
     
-    std::string model_dir;
+    std::string model_dir = "models/Kimi-K2-Thinking";
     std::string prompt;
     int max_tokens = 512;
     int threads = 24;
     
-    app.add_option("--model-dir", model_dir, "Path to 32 safetensors shards")
-        ->required();
+    app.add_option("--model-dir", model_dir, "Path to safetensors shards directory")
+        ->default_val("models/Kimi-K2-Thinking");
     app.add_option("--prompt", prompt, "Input prompt")
         ->required();
     app.add_option("--max-tokens", max_tokens, "Maximum tokens to generate")

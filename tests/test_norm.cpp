@@ -59,3 +59,4 @@ TEST(RMSNormTest, SetWeight) {
     EXPECT_EQ(norm.weight(), new_weight);
 }
 
+

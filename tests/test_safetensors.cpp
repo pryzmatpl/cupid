@@ -105,3 +105,4 @@ TEST(SafetensorsTest, ParseHeader_TooSmall) {
     EXPECT_THROW(parse_safetensors_header(data.data(), data.size()), std::runtime_error);
 }
 
+
