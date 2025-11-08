@@ -92,7 +92,7 @@ std::pair<void*, std::size_t> TieredMemory::get_shard_mmap(std::size_t shard_id)
     // Lazy load shard
     char shard_filename[256];
     std::snprintf(shard_filename, sizeof(shard_filename),
-                 "model-%05zu-of-%05zu.safetensors", shard_id + 1, num_shards_);
+                 "model-%05zu-of-%06zu.safetensors", shard_id + 1, num_shards_);
     std::filesystem::path shard_path = shard_dir_ / std::string(shard_filename);
     
     if (!std::filesystem::exists(shard_path)) {
