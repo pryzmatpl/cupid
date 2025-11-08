@@ -145,18 +145,19 @@ if(BUILD_TESTS)
         enable_testing()
         
         # Test sources (exclude main.cpp from test build)
-        set(TEST_SOURCES
-            tests/test_main.cpp
-            tests/test_quantization.cpp
-            tests/test_norm.cpp
-            tests/test_kv_cache.cpp
-            tests/test_attention.cpp
-            tests/test_moe.cpp
-            tests/test_safetensors.cpp
-            tests/test_tokenizer.cpp
-            tests/test_memory.cpp
-            tests/test_model.cpp
-        )
+               set(TEST_SOURCES
+                   tests/test_main.cpp
+                   tests/test_quantization.cpp
+                   tests/test_norm.cpp
+                   tests/test_kv_cache.cpp
+                   tests/test_attention.cpp
+                   tests/test_moe.cpp
+                   tests/test_safetensors.cpp
+                   tests/test_tokenizer.cpp
+                   tests/test_memory.cpp
+                   tests/test_model.cpp
+                   tests/test_expert_weights.cpp
+               )
         
         # Source files without main.cpp
         set(TEST_LIB_SOURCES

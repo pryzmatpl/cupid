@@ -155,7 +155,7 @@ std::pair<void*, std::size_t> TieredMemory::get_shard_mmap(std::size_t shard_id)
     return {mmap_ptr, file_size};
 }
 
-std::unique_ptr<Int4Weight> TieredMemory::parse_expert_from_mmap(void* mmap_ptr, std::size_t file_size, std::size_t expert_in_shard) {
+ExpertWeights TieredMemory::parse_expert_from_mmap(void* mmap_ptr, std::size_t file_size, std::size_t expert_in_shard) {
     const std::uint8_t* data = static_cast<const std::uint8_t*>(mmap_ptr);
     auto entries = parse_safetensors_header(data, file_size);
     
@@ -172,30 +172,42 @@ std::unique_ptr<Int4Weight> TieredMemory::parse_expert_from_mmap(void* mmap_ptr,
         }
     }
     
-    if (gate_key.empty() || up_key.empty() || down_key.empty()) {
-        // Fallback: create placeholder
-        return std::make_unique<Int4Weight>(7168, 2048);
-    }
+    // Helper to create Int4Weight from safetensors entry
+    auto create_weight = [&](const std::string& key, std::size_t default_rows, std::size_t default_cols) -> std::unique_ptr<Int4Weight> {
+        if (key.empty() || entries.find(key) == entries.end()) {
+            // Fallback: create placeholder with correct dimensions
+            return std::make_unique<Int4Weight>(default_rows, default_cols);
+        }
+        
+        auto entry = entries[key];
+        auto tensor_data = extract_tensor_data(data, file_size, entry);
+        
+        std::size_t rows = entry.shape.size() > 0 ? entry.shape[0] : default_rows;
+        std::size_t cols = entry.shape.size() > 1 ? entry.shape[1] : default_cols;
+        
+        auto weight = std::make_unique<Int4Weight>(rows, cols);
+        
+        // Copy data (assuming it's already in int4 packed format)
+        std::size_t packed_size = (rows * cols + 1) / 2;
+        if (tensor_data.size() >= packed_size) {
+            std::memcpy(weight->data.data(), tensor_data.data(), std::min(packed_size, tensor_data.size()));
+        }
+        
+        return weight;
+    };
     
-    // Extract gate_proj weights (use as representative)
-    auto gate_entry = entries[gate_key];
-    auto gate_data = extract_tensor_data(data, file_size, gate_entry);
+    // Load all three weights with correct dimensions
+    // gate: [hidden, intermediate] = [7168, 2048]
+    // up:   [hidden, intermediate] = [7168, 2048]
+    // down: [intermediate, hidden] = [2048, 7168]
+    auto gate = create_weight(gate_key, 7168, 2048);
+    auto up = create_weight(up_key, 7168, 2048);
+    auto down = create_weight(down_key, 2048, 7168);
     
-    // Create Int4Weight (assuming weights are already quantized)
-    std::size_t rows = gate_entry.shape[0];
-    std::size_t cols = gate_entry.shape.size() > 1 ? gate_entry.shape[1] : 1;
-    auto weight = std::make_unique<Int4Weight>(rows, cols);
-    
-    // Copy data (assuming it's already in int4 packed format)
-    std::size_t packed_size = (rows * cols + 1) / 2;
-    if (gate_data.size() >= packed_size) {
-        std::memcpy(weight->data.data(), gate_data.data(), std::min(packed_size, gate_data.size()));
-    }
-    
-    return weight;
+    return ExpertWeights(std::move(gate), std::move(up), std::move(down));
 }
 
-const Int4Weight* TieredMemory::load_expert(std::size_t expert_id) {
+const ExpertWeights* TieredMemory::load_expert(std::size_t expert_id) {
     std::unique_lock<std::shared_mutex> lock(cache_mutex_);
     
     // Check L1 cache first
@@ -221,11 +233,12 @@ const Int4Weight* TieredMemory::load_expert(std::size_t expert_id) {
     std::size_t expert_in_shard = expert_id % experts_per_shard_;
     
     auto [mmap_ptr, file_size] = get_shard_mmap(shard_id);
-    auto weights = parse_expert_from_mmap(mmap_ptr, file_size, expert_in_shard);
+    ExpertWeights weights = parse_expert_from_mmap(mmap_ptr, file_size, expert_in_shard);
     
     // Insert into L1 cache
-    const Int4Weight* ptr = weights.get();
-    l1_cache_[expert_id] = std::move(weights);
+    auto weights_ptr = std::make_unique<ExpertWeights>(std::move(weights));
+    const ExpertWeights* ptr = weights_ptr.get();
+    l1_cache_[expert_id] = std::move(weights_ptr);
     lru_order_.push_back(expert_id);
     
     return ptr;

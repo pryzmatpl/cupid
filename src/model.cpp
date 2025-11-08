@@ -3,6 +3,7 @@
 #include "kimi/quantization.hpp"
 #include "kimi/moe.hpp"
 #include "kimi/tokenizer.hpp"
+#include "kimi/memory.hpp"
 #include <algorithm>
 #include <stdexcept>
 #include <random>
@@ -38,7 +39,7 @@ Eigen::VectorXf DecoderLayer::forward(Eigen::VectorXf h, KVCache& kv) {
     Eigen::VectorXf ffn_out = Eigen::VectorXf::Zero(h.size());
     
     // 1. Ensure experts are in L1 (may trigger page-in)
-    std::array<const Int4Weight*, 8> expert_ptrs;
+    std::array<const ExpertWeights*, 8> expert_ptrs;
     for (int i = 0; i < 8; ++i) {
         expert_ptrs[i] = memory->load_expert(indices[i]);
     }
@@ -46,9 +47,12 @@ Eigen::VectorXf DecoderLayer::forward(Eigen::VectorXf h, KVCache& kv) {
     // 2. Parallel dispatch to 8 experts
     std::mutex ffn_mutex;
     tbb::parallel_for(0, 8, [&](int i) {
-        // Each expert needs 3 weight matrices (gate, up, down)
-        // For now, use same weights for all 3 (would load separate in production)
-        ExpertFFN expert(expert_ptrs[i], expert_ptrs[i], expert_ptrs[i]);
+        // Each expert has 3 weight matrices (gate, up, down)
+        const ExpertWeights* ew = expert_ptrs[i];
+        if (!ew || !ew->gate || !ew->up || !ew->down) {
+            return;  // Skip if weights not loaded
+        }
+        ExpertFFN expert(ew->gate.get(), ew->down.get(), ew->up.get());
         Eigen::VectorXf local = expert(h_norm2);
         
         std::lock_guard<std::mutex> lk(ffn_mutex);

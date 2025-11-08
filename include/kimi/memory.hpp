@@ -15,6 +15,17 @@
 
 namespace kimi {
 
+/// Expert weights structure (gate, up, down projections)
+struct ExpertWeights {
+    std::unique_ptr<Int4Weight> gate;  // [hidden, intermediate] = [7168, 2048]
+    std::unique_ptr<Int4Weight> up;     // [hidden, intermediate] = [7168, 2048]
+    std::unique_ptr<Int4Weight> down;  // [intermediate, hidden] = [2048, 7168]
+    
+    ExpertWeights() = default;
+    ExpertWeights(std::unique_ptr<Int4Weight> g, std::unique_ptr<Int4Weight> u, std::unique_ptr<Int4Weight> d)
+        : gate(std::move(g)), up(std::move(u)), down(std::move(d)) {}
+};
+
 /// Expert LRU cache for tiered memory management
 /// Thread-safe with shared_mutex for concurrent reads
 class ExpertCache {
@@ -60,14 +71,14 @@ public:
     TieredMemory& operator=(TieredMemory&&) = default;
     
     /// Load expert from L2 (NVMe) into L1 (RAM) cache
-    /// Returns Int4Weight pointer (cached)
-    const Int4Weight* load_expert(std::size_t expert_id);
+    /// Returns ExpertWeights pointer (cached)
+    const ExpertWeights* load_expert(std::size_t expert_id);
     
     /// Prefetch next N experts in parallel using TBB
     void prefetch_experts(const std::vector<std::size_t>& expert_ids);
 
 private:
-    std::unordered_map<std::size_t, std::unique_ptr<Int4Weight>> l1_cache_;
+    std::unordered_map<std::size_t, std::unique_ptr<ExpertWeights>> l1_cache_;
     mutable std::shared_mutex cache_mutex_;
     std::list<std::size_t> lru_order_;
     mutable std::shared_mutex mmap_mutex_;
@@ -84,8 +95,8 @@ private:
     /// Load shard mmap (lazy, thread-safe), returns (ptr, file_size)
     std::pair<void*, std::size_t> get_shard_mmap(std::size_t shard_id);
     
-    /// Parse safetensors and extract expert weights as Int4Weight
-    std::unique_ptr<Int4Weight> parse_expert_from_mmap(void* mmap_ptr, std::size_t file_size, std::size_t expert_in_shard);
+    /// Parse safetensors and extract expert weights (gate, up, down)
+    ExpertWeights parse_expert_from_mmap(void* mmap_ptr, std::size_t file_size, std::size_t expert_in_shard);
 };
 
 }  // namespace kimi
