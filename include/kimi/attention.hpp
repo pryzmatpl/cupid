@@ -22,21 +22,21 @@ public:
     
     /// Forward pass with KV cache
     Eigen::VectorXf forward(const Eigen::VectorXf& x, KVCache& kv) const;
+    
+    /// Apply RoPE (Rotary Position Embedding) - public for testing
+    Eigen::VectorXf apply_rope(const Eigen::VectorXf& tensor, std::size_t pos) const;
+    
+    /// Compute causal attention: softmax(Q @ K^T / sqrt(d)) @ V - public for testing
+    Eigen::VectorXf compute_attention(const Eigen::VectorXf& q,
+                                     const Eigen::VectorXf& k,
+                                     const Eigen::VectorXf& v,
+                                     KVCache& kv) const;
 
 private:
     Eigen::MatrixXf wq_, wk_, wv_, wo_;  // All [7168, 7168]
     std::size_t num_heads_;
     std::size_t head_dim_;
     double rope_theta_;
-    
-    /// Apply RoPE (Rotary Position Embedding)
-    Eigen::VectorXf apply_rope(const Eigen::VectorXf& tensor, std::size_t pos) const;
-    
-    /// Compute causal attention: softmax(Q @ K^T / sqrt(d)) @ V
-    Eigen::VectorXf compute_attention(const Eigen::VectorXf& q,
-                                     const Eigen::VectorXf& k,
-                                     const Eigen::VectorXf& v,
-                                     KVCache& kv) const;
 };
 
 }  // namespace kimi

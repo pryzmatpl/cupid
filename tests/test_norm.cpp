@@ -40,7 +40,6 @@ TEST(RMSNormTest, Forward_NonUniform) {
     
     EXPECT_EQ(result.size(), 4);
     // Check normalization occurred
-    double rms = std::sqrt((1.0 + 4.0 + 9.0 + 16.0) / 4.0);
     EXPECT_GT(result.norm(), 0.0f);
 }
 

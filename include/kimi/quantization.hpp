@@ -40,7 +40,7 @@ struct Int4Weight {
             // Extract low nibbles (mask with 0x0F)
             __m128i low = _mm_and_si128(bytes, _mm_set1_epi8(0x0F));
             // Extract high nibbles (shift right by 4)
-            __m128i high = _mm_srli_epi16(_mm_and_si128(bytes, _mm_set1_epi8(0xF0)), 4);
+            __m128i high = _mm_srli_epi16(_mm_and_si128(bytes, _mm_set1_epi8(static_cast<char>(0xF0))), 4);
             
             // Convert to int16, then to float
             __m256i low_i16 = _mm256_cvtepu8_epi16(low);
@@ -95,9 +95,9 @@ struct Int4Weight {
         // x is [hidden], w_mat is [rows, cols]
         // If rows == hidden: result = x^T @ w_mat = [cols]
         // If cols == hidden: result = w_mat @ x = [rows]
-        if (w->rows == x.size()) {
+        if (w->rows == static_cast<std::size_t>(x.size())) {
             return x.transpose() * w_mat;
-        } else if (w->cols == x.size()) {
+        } else if (w->cols == static_cast<std::size_t>(x.size())) {
             return w_mat * x;
         } else {
             throw std::runtime_error("Int4Weight::dequant_matmul: dimension mismatch");

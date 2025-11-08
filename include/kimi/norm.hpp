@@ -15,15 +15,12 @@ public:
     }
     
     RMSNorm(const TensorPtr<float>& weight, double eps = 1e-6)
-        : weight_(weight), eps_(eps) {
-        if (weight) {
-            hidden_size_ = weight->size();
-        }
+        : hidden_size_(weight ? static_cast<std::size_t>(weight->size()) : 0), eps_(eps), weight_(weight) {
     }
     
     /// Apply RMSNorm: x * weight / sqrt(mean(x^2) + eps)
     Eigen::VectorXf operator()(const Eigen::VectorXf& x) const {
-        if (x.size() != hidden_size_) {
+        if (static_cast<std::size_t>(x.size()) != hidden_size_) {
             throw std::runtime_error("RMSNorm: size mismatch");
         }
         

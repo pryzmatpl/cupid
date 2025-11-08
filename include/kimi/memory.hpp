@@ -70,8 +70,9 @@ private:
     std::unordered_map<std::size_t, std::unique_ptr<Int4Weight>> l1_cache_;
     mutable std::shared_mutex cache_mutex_;
     std::list<std::size_t> lru_order_;
-    std::size_t max_cache_size_;
     mutable std::shared_mutex mmap_mutex_;
+    std::size_t max_cache_size_;
+    std::size_t num_shards_;
     // Use a type-erased deleter for platform-specific cleanup
     struct MmapDeleter {
         void operator()(void* ptr) const;
@@ -79,7 +80,6 @@ private:
     std::unordered_map<std::size_t, std::pair<std::unique_ptr<void, MmapDeleter>, std::size_t>> l2_mmaps_;  // mmap_ptr, file_size
     std::filesystem::path shard_dir_;
     std::size_t experts_per_shard_;
-    std::size_t num_shards_;
     
     /// Load shard mmap (lazy, thread-safe), returns (ptr, file_size)
     std::pair<void*, std::size_t> get_shard_mmap(std::size_t shard_id);

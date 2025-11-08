@@ -70,7 +70,9 @@ Eigen::VectorXf DecoderLayer::forward(Eigen::VectorXf h, KVCache& kv) {
 }
 
 // KimiModel implementation
-KimiModel::KimiModel() : config_() {
+KimiModel::KimiModel() 
+    : config_()
+    , final_norm_(config_.hidden_size, config_.rms_norm_eps) {
     // Initialize with defaults
     // Calculate experts per shard: 384 experts / 62 shards ≈ 6.2, use 6-7 per shard
     std::size_t experts_per_shard = 6;  // Approximate distribution
@@ -135,7 +137,7 @@ void KimiModel::load(const std::filesystem::path& dir) {
         layers_.emplace_back(config_, memory_);
     }
     
-    // Final norm
+    // Final norm (already initialized in constructor, just update if needed)
     final_norm_ = RMSNorm(config_.hidden_size, config_.rms_norm_eps);
     
     // TODO: Load actual weights from safetensors files
@@ -145,10 +147,10 @@ void KimiModel::load(const std::filesystem::path& dir) {
 int KimiModel::sample_top_p(const Eigen::VectorXf& logits, float top_p) const {
     // Top-p (nucleus) sampling
     std::vector<std::pair<float, int>> candidates;
-    candidates.reserve(logits.size());
+    candidates.reserve(static_cast<std::size_t>(logits.size()));
     
-    for (int i = 0; i < logits.size(); ++i) {
-        candidates.emplace_back(logits(i), i);
+    for (Eigen::Index i = 0; i < logits.size(); ++i) {
+        candidates.emplace_back(logits(i), static_cast<int>(i));
     }
     
     // Sort by probability
@@ -158,9 +160,9 @@ int KimiModel::sample_top_p(const Eigen::VectorXf& logits, float top_p) const {
     // Cumulative probability
     float cumsum = 0.0f;
     float threshold = std::exp(candidates[0].first);  // Softmax first value
-    int cutoff = 0;
+    std::size_t cutoff = 0;
     
-    for (int i = 0; i < candidates.size(); ++i) {
+    for (std::size_t i = 0; i < candidates.size(); ++i) {
         cumsum += std::exp(candidates[i].first);
         if (cumsum >= top_p * threshold) {
             cutoff = i + 1;
@@ -177,7 +179,7 @@ int KimiModel::sample_top_p(const Eigen::VectorXf& logits, float top_p) const {
     
     float sample = dis(gen);
     float cum = 0.0f;
-    for (int i = 0; i < cutoff; ++i) {
+    for (std::size_t i = 0; i < cutoff; ++i) {
         cum += std::exp(candidates[i].first);
         if (sample <= cum) {
             return candidates[i].second;

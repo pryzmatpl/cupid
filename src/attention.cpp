@@ -22,8 +22,8 @@ MlaAttention::MlaAttention(const KimiConfig& config)
 // RoPE implementation moved to rope.cpp
 
 Eigen::VectorXf MlaAttention::compute_attention(const Eigen::VectorXf& q,
-                                                const Eigen::VectorXf& k,
-                                                const Eigen::VectorXf& v,
+                                                const Eigen::VectorXf& /*k*/,
+                                                const Eigen::VectorXf& /*v*/,
                                                 KVCache& kv) const {
     // Get cached K, V
     std::size_t cache_size = kv.size();

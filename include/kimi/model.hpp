@@ -53,6 +53,9 @@ public:
     GenerationOutput generate(const std::string& prompt,
                              int max_tokens,
                              int threads);
+    
+    /// Sample next token (top-p sampling) - public for testing
+    int sample_top_p(const Eigen::VectorXf& logits, float top_p = 0.9f) const;
 
 private:
     KimiConfig config_;
@@ -62,9 +65,6 @@ private:
     std::vector<DecoderLayer> layers_;   // 61 layers
     RMSNorm final_norm_;
     Eigen::MatrixXf lm_head_;            // tied with embed
-    
-    /// Sample next token (top-p sampling)
-    int sample_top_p(const Eigen::VectorXf& logits, float top_p = 0.9f) const;
 };
 
 }  // namespace kimi
