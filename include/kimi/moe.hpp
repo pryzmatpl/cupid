@@ -3,65 +3,50 @@
 #include "tensor.hpp"
 #include "config.hpp"
 #include "memory.hpp"
+#include "quantization.hpp"
 #include <memory>
 #include <vector>
+#include <array>
 #include <cstdint>
+#include <Eigen/Dense>
 
 namespace kimi {
 
-/// SwiGLU activation (used in Kimi)
-/// Const-correct, no side effects
-inline TensorPtr<float> swiglu(const TensorPtr<float>& x) {
-    // Split into gate and up
-    std::size_t cols = x->cols();
-    std::size_t rows = x->rows();
-    
-    auto gate = std::make_shared<Tensor2D<float>>(
-        x->block(0, 0, rows, cols / 2)
-    );
-    auto up = std::make_shared<Tensor2D<float>>(
-        x->block(0, cols / 2, rows, cols / 2)
-    );
-    
-    // SiLU(gate) * up
-    auto silu_gate = std::make_shared<Tensor2D<float>>(*gate);
-    *silu_gate = gate->unaryExpr([](float x) {
-        return x / (1.0f + std::exp(-x));  // SiLU
-    });
-    
-    auto result = std::make_shared<Tensor2D<float>>(
-        silu_gate->cwiseProduct(*up)
-    );
-    
-    return result;
+/// SiLU activation
+inline float silu(float x) {
+    return x / (1.0f + std::exp(-x));
 }
 
-/// MoE Expert Feed-Forward
-class ExpertFfn {
+/// Expert FFN with Int4Weight support
+class ExpertFFN {
 public:
-    ExpertFfn(std::size_t hidden_size, std::size_t intermediate_size);
+    ExpertFFN(const Int4Weight* w1, const Int4Weight* w2, const Int4Weight* w3)
+        : w1_(w1), w2_(w2), w3_(w3) {}
     
-    // Non-copyable, movable
-    ExpertFfn(const ExpertFfn&) = delete;
-    ExpertFfn& operator=(const ExpertFfn&) = delete;
-    ExpertFfn(ExpertFfn&&) = default;
-    ExpertFfn& operator=(ExpertFfn&&) = default;
-    
-    /// Forward pass
-    TensorPtr<float> forward(const TensorPtr<float>& xs) const;
+    /// Forward pass: SiLU(gate) * up, then down
+    Eigen::VectorXf operator()(const Eigen::VectorXf& x) const {
+        // Dequant on-the-fly
+        Eigen::VectorXf gate = Int4Weight::dequant_matmul(x, w1_);
+        Eigen::VectorXf up = Int4Weight::dequant_matmul(x, w3_);
+        
+        // SiLU(gate) * up
+        gate = gate.unaryExpr([](float v) { return silu(v); });
+        Eigen::VectorXf act = gate.cwiseProduct(up);
+        
+        // Down projection
+        return Int4Weight::dequant_matmul(act, w2_);
+    }
 
 private:
-    std::unique_ptr<TensorPtr<float>> gate_proj_weights_;
-    std::unique_ptr<TensorPtr<float>> up_proj_weights_;
-    std::unique_ptr<TensorPtr<float>> down_proj_weights_;
+    const Int4Weight* w1_;  // gate proj [hidden, intermediate]
+    const Int4Weight* w2_;  // down proj [intermediate, hidden]
+    const Int4Weight* w3_;  // up proj   [hidden, intermediate]
 };
 
-/// MoE Router (top-k expert selection with temperature)
+/// MoE Router (top-8 expert selection with temperature)
 class MoERouter {
 public:
-    MoERouter(std::size_t hidden_size,
-              std::size_t num_experts,
-              std::size_t num_experts_per_tok);
+    MoERouter(std::size_t hidden_size, std::size_t num_experts);
     
     // Non-copyable, movable
     MoERouter(const MoERouter&) = delete;
@@ -69,16 +54,15 @@ public:
     MoERouter(MoERouter&&) = default;
     MoERouter& operator=(MoERouter&&) = default;
     
-    /// Route to experts, returns (expert_ids, expert_weights)
-    std::pair<std::vector<std::size_t>, std::vector<float>>
-    route(const TensorPtr<float>& xs) const;
+    /// Route to top-8 experts, returns (expert_indices, softmax_weights)
+    std::pair<std::array<int, 8>, std::array<float, 8>>
+    route(const Eigen::VectorXf& hidden) const;
 
 private:
-    std::unique_ptr<TensorPtr<float>> gate_weights_;
-    std::size_t num_experts_;
-    std::size_t num_experts_per_tok_;
-    double temperature_ = 1.0;  // Per Moonshot spec
+    Eigen::MatrixXf gate_weight_;  // [hidden, 384]
+    float temperature_ = 1.0f;
 };
 
 }  // namespace kimi
+
 

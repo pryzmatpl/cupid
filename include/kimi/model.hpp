@@ -5,42 +5,40 @@
 #include "moe.hpp"
 #include "memory.hpp"
 #include "tensor.hpp"
+#include "norm.hpp"
+#include "kv_cache.hpp"
+#include "quantization.hpp"
 #include <memory>
 #include <vector>
+#include <string>
+#include <filesystem>
+#include <Eigen/Dense>
 
 namespace kimi {
 
-/// Kimi Decoder Layer
-class KimiDecoderLayer {
-public:
-    KimiDecoderLayer(const KimiConfig& config,
-                    std::shared_ptr<TieredMemory> memory);
+/// Generation output
+struct GenerationOutput {
+    std::string text;
+    std::vector<int> token_ids;
+};
+
+/// Decoder Layer
+struct DecoderLayer {
+    RMSNorm attn_norm, ffn_norm;
+    MlaAttention attn;
+    MoERouter router;
+    std::shared_ptr<TieredMemory> memory;
     
-    // Non-copyable, movable
-    KimiDecoderLayer(const KimiDecoderLayer&) = delete;
-    KimiDecoderLayer& operator=(const KimiDecoderLayer&) = delete;
-    KimiDecoderLayer(KimiDecoderLayer&&) = default;
-    KimiDecoderLayer& operator=(KimiDecoderLayer&&) = default;
+    DecoderLayer(const KimiConfig& config, std::shared_ptr<TieredMemory> mem);
     
     /// Forward pass
-    TensorPtr<float> forward(const TensorPtr<float>& xs,
-                            const std::vector<std::size_t>& position_ids) const;
-
-private:
-    std::unique_ptr<MlaAttention> self_attn_;
-    std::unique_ptr<MoERouter> mlp_router_;
-    std::shared_ptr<TieredMemory> memory_;
-    
-    // Layer norms (simplified - would use proper RMSNorm)
-    std::unique_ptr<TensorPtr<float>> input_layernorm_weights_;
-    std::unique_ptr<TensorPtr<float>> post_attention_layernorm_weights_;
+    Eigen::VectorXf forward(Eigen::VectorXf h, KVCache& kv);
 };
 
 /// Kimi-K2-Thinking Model
 class KimiModel {
 public:
-    KimiModel(const KimiConfig& config,
-             std::shared_ptr<TieredMemory> memory);
+    KimiModel();
     
     // Non-copyable, movable
     KimiModel(const KimiModel&) = delete;
@@ -48,24 +46,27 @@ public:
     KimiModel(KimiModel&&) = default;
     KimiModel& operator=(KimiModel&&) = default;
     
-    /// Forward pass
-    TensorPtr<float> forward(const TensorPtr<float>& input_ids,
-                           const std::vector<std::size_t>& position_ids) const;
+    /// Load model from directory (reads 32 safetensors)
+    void load(const std::filesystem::path& dir);
+    
+    /// Generate tokens
+    GenerationOutput generate(const std::string& prompt,
+                             int max_tokens,
+                             int threads);
 
 private:
     KimiConfig config_;
     std::shared_ptr<TieredMemory> memory_;
     
-    // Embedding layer
-    std::unique_ptr<TensorPtr<float>> embed_tokens_weights_;
+    Eigen::MatrixXf embed_;              // [vocab, hidden]
+    std::vector<DecoderLayer> layers_;   // 61 layers
+    RMSNorm final_norm_;
+    Eigen::MatrixXf lm_head_;            // tied with embed
     
-    // Decoder layers
-    std::vector<std::unique_ptr<KimiDecoderLayer>> layers_;
-    
-    // Final norm and LM head
-    std::unique_ptr<TensorPtr<float>> norm_weights_;
-    std::unique_ptr<TensorPtr<float>> lm_head_weights_;
+    /// Sample next token (top-p sampling)
+    int sample_top_p(const Eigen::VectorXf& logits, float top_p = 0.9f) const;
 };
 
 }  // namespace kimi
+
 

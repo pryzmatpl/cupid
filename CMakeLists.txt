@@ -6,6 +6,19 @@ set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
+# Check C++23 support
+include(CheckCXXCompilerFlag)
+check_cxx_compiler_flag("-std=c++23" CXX23_SUPPORTED)
+if(NOT CXX23_SUPPORTED)
+    check_cxx_compiler_flag("-std=c++2b" CXX2B_SUPPORTED)
+    if(CXX2B_SUPPORTED)
+        set(CMAKE_CXX_STANDARD 2b)
+    else()
+        message(WARNING "C++23 not fully supported, trying C++20")
+        set(CMAKE_CXX_STANDARD 20)
+    endif()
+endif()
+
 # Platform detection
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     set(PLATFORM_LINUX ON)
@@ -30,10 +43,33 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
 endif()
 
 # Find packages (via Conan)
-find_package(Eigen3 REQUIRED)
+# Note: Conan packages might have different names, try both
+find_package(Eigen3 QUIET)
+if(NOT Eigen3_FOUND)
+    find_package(eigen3 QUIET)
+    if(eigen3_FOUND)
+        set(Eigen3_FOUND TRUE)
+        set(Eigen3_INCLUDE_DIRS ${eigen3_INCLUDE_DIRS})
+    endif()
+endif()
+
 find_package(CLI11 REQUIRED)
 find_package(nlohmann_json REQUIRED)
 find_package(TBB REQUIRED)
+
+# Check if packages were found
+if(NOT Eigen3_FOUND)
+    message(FATAL_ERROR "Eigen3 not found. Run: conan install .. --build=missing")
+endif()
+if(NOT CLI11_FOUND)
+    message(FATAL_ERROR "CLI11 not found. Run: conan install .. --build=missing")
+endif()
+if(NOT nlohmann_json_FOUND)
+    message(FATAL_ERROR "nlohmann_json not found. Run: conan install .. --build=missing")
+endif()
+if(NOT TBB_FOUND)
+    message(FATAL_ERROR "TBB not found. Run: conan install .. --build=missing")
+endif()
 
 # Include directories
 include_directories(
@@ -58,14 +94,24 @@ set(HEADERS
     include/kimi/attention.hpp
     include/kimi/moe.hpp
     include/kimi/tensor.hpp
+    include/kimi/norm.hpp
+    include/kimi/kv_cache.hpp
+    include/kimi/quantization.hpp
 )
 
 # Executable
 add_executable(${PROJECT_NAME} ${SOURCES} ${HEADERS})
 
 # Link libraries
+if(TARGET Eigen3::Eigen)
+    target_link_libraries(${PROJECT_NAME} PRIVATE Eigen3::Eigen)
+elseif(Eigen3_FOUND)
+    target_include_directories(${PROJECT_NAME} PRIVATE ${Eigen3_INCLUDE_DIRS})
+else()
+    message(FATAL_ERROR "Eigen3 not found")
+endif()
+
 target_link_libraries(${PROJECT_NAME} PRIVATE
-    Eigen3::Eigen
     CLI11::CLI11
     nlohmann_json::nlohmann_json
     TBB::tbb
@@ -74,24 +120,37 @@ target_link_libraries(${PROJECT_NAME} PRIVATE
 # Platform-specific linking
 if(PLATFORM_LINUX)
     target_link_libraries(${PROJECT_NAME} PRIVATE pthread)
+    # Link filesystem library (needed on some systems for std::filesystem)
+    target_link_libraries(${PROJECT_NAME} PRIVATE stdc++fs)
+endif()
+
+if(PLATFORM_MACOS)
+    # macOS might need different linking
+    target_link_libraries(${PROJECT_NAME} PRIVATE c++abi)
 endif()
 
 # Install
 install(TARGETS ${PROJECT_NAME} DESTINATION bin)
 
 # Benchmark executable (optional)
-option(BUILD_BENCHMARKS "Build benchmark suite" ON)
+option(BUILD_BENCHMARKS "Build benchmark suite" OFF)
 if(BUILD_BENCHMARKS)
     find_package(benchmark QUIET)
     if(benchmark_FOUND)
-        add_executable(${PROJECT_NAME}-bench
-            benches/inference.cpp
-        )
-        target_link_libraries(${PROJECT_NAME}-bench PRIVATE
-            ${PROJECT_NAME}
-            benchmark::benchmark
-            benchmark::benchmark_main
-        )
+        if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/benches/inference.cpp)
+            add_executable(${PROJECT_NAME}-bench
+                benches/inference.cpp
+            )
+            target_link_libraries(${PROJECT_NAME}-bench PRIVATE
+                ${PROJECT_NAME}
+                benchmark::benchmark
+                benchmark::benchmark_main
+            )
+        else()
+            message(WARNING "Benchmark source file not found, skipping benchmark build")
+        endif()
+    else()
+        message(WARNING "Google Benchmark not found, skipping benchmark build")
     endif()
 endif()
 

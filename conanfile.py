@@ -10,16 +10,31 @@ class KimiCpuInferRecipe(ConanFile):
     package_type = "application"
     settings = "os", "compiler", "build_type", "arch"
     
-    # C++23 support
-    compiler = "gcc"  # or "clang", "msvc"
-    compiler.cppstd = "23"
+    def configure(self):
+        # Require C++23 support (warn but don't fail for compatibility)
+        compiler_name = str(self.settings.compiler)
+        compiler_version = str(self.settings.compiler.version)
+        
+        try:
+            if compiler_name == "gcc":
+                version_num = int(compiler_version.split('.')[0])
+                if version_num < 13:
+                    self.output.warn(f"GCC 13+ recommended for C++23, found {compiler_version}")
+            elif compiler_name == "clang":
+                version_num = int(compiler_version.split('.')[0])
+                if version_num < 17:
+                    self.output.warn(f"Clang 17+ recommended for C++23, found {compiler_version}")
+            elif compiler_name == "msvc":
+                version_num = int(compiler_version)
+                if version_num < 193:
+                    self.output.warn(f"MSVC 19.30+ recommended for C++23, found {compiler_version}")
+        except (ValueError, AttributeError):
+            # If we can't parse version, just continue
+            pass
     
     def requirements(self):
         # Tensor computation (similar to candle-core)
         self.requires("eigen/3.4.0")
-        
-        # Memory mapping
-        self.requires("mmap/cci.20230113")
         
         # CLI parsing
         self.requires("cli11/2.4.2")
@@ -28,16 +43,14 @@ class KimiCpuInferRecipe(ConanFile):
         self.requires("nlohmann_json/3.11.3")
         
         # Threading and parallel execution
-        self.requires("tbb/2021.10.0")  # Intel TBB for parallel algorithms
+        self.requires("onetbb/2021.12.0")  # Intel TBB for parallel algorithms (newer package name)
         
-        # Tokenizer (we'll use a C++ tokenizer library or implement basic one)
-        # For now, we'll use a simple tokenizer or integrate with sentencepiece
+        # Benchmarking (optional, for dev)
+        # Only include benchmark in dev dependencies, not required for build
+        # Users can add it manually if needed: conan install benchmark/1.8.3@
         
-        # Benchmarking
-        self.requires("benchmark/1.8.3", visible=False)  # Google Benchmark
-        
-        # Memory safety: use smart pointers (std::shared_ptr, std::unique_ptr)
-        # No additional deps needed - C++23 standard library
+        # Memory mapping: Use std::filesystem and platform-specific APIs
+        # No external dependency needed - C++23 standard library + platform APIs
         
     def build_requirements(self):
         self.tool_requires("cmake/[>=3.25]")

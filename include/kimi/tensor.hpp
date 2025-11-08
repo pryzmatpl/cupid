@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Eigen/Dense>
+#include <Eigen/Core>
 #include <memory>
 #include <vector>
 #include <cstdint>
@@ -13,8 +14,10 @@ namespace kimi {
 template<typename T = float>
 using Tensor2D = Eigen::Matrix<T, Eigen::Dynamic, Eigen::Dynamic, Eigen::RowMajor>;
 
-template<typename T = float>
-using Tensor3D = Eigen::Tensor<T, 3, Eigen::RowMajor>;
+// Tensor3D removed - using 2D matrices for now
+// Eigen::Tensor requires unsupported module, using Matrix instead
+// template<typename T = float>
+// using Tensor3D = Eigen::Tensor<T, 3, Eigen::RowMajor>;
 
 /// Smart pointer wrapper for tensor safety (RAII)
 template<typename T = float>

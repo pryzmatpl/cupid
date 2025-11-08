@@ -66,7 +66,11 @@ public:
 private:
     ExpertCache l1_cache_;
     mutable std::shared_mutex mmap_mutex_;
-    std::unordered_map<std::size_t, std::unique_ptr<void, void(*)(void*)>> l2_mmaps_;
+    // Use a type-erased deleter for platform-specific cleanup
+    struct MmapDeleter {
+        void operator()(void* ptr) const;
+    };
+    std::unordered_map<std::size_t, std::unique_ptr<void, MmapDeleter>> l2_mmaps_;
     std::filesystem::path shard_dir_;
     std::size_t experts_per_shard_;
     std::size_t num_shards_;

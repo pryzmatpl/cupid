@@ -1,0 +1,60 @@
+Building Kimi-CPU-Infer (C++23)...
+Installing dependencies with Conan...
+Setting up Conan profile...
+GCC version 15 detected, fixing profile to use 14...
+Installing dependencies...
+
+======== Input profiles ========
+Profile host:
+[settings]
+arch=x86_64
+build_type=Release
+compiler=gcc
+compiler.cppstd=23
+compiler.libcxx=libstdc++11
+compiler.version=14
+os=Linux
+
+Profile build:
+[settings]
+arch=x86_64
+build_type=Release
+compiler=gcc
+compiler.cppstd=gnu17
+compiler.libcxx=libstdc++11
+compiler.version=14
+os=Linux
+
+
+======== Computing dependency graph ========
+ERROR: conanfile.py (kimi-cpu-infer/0.1.0): Error in configure() method, line 16
+	if self.settings.compiler.version < "13":
+	TypeError: '<' not supported between instances of 'SettingsItem' and 'str'
+Retrying without explicit C++23 setting (CMake will handle it)...
+
+======== Input profiles ========
+Profile host:
+[settings]
+arch=x86_64
+build_type=Release
+compiler=gcc
+compiler.cppstd=gnu17
+compiler.libcxx=libstdc++11
+compiler.version=14
+os=Linux
+
+Profile build:
+[settings]
+arch=x86_64
+build_type=Release
+compiler=gcc
+compiler.cppstd=gnu17
+compiler.libcxx=libstdc++11
+compiler.version=14
+os=Linux
+
+
+======== Computing dependency graph ========
+ERROR: conanfile.py (kimi-cpu-infer/0.1.0): Error in configure() method, line 16
+	if self.settings.compiler.version < "13":
+	TypeError: '<' not supported between instances of 'SettingsItem' and 'str'

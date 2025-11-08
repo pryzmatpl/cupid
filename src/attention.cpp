@@ -1,84 +1,87 @@
 #include "kimi/attention.hpp"
+#include "kimi/config.hpp"
 #include <cmath>
 #include <algorithm>
+#include <tbb/parallel_reduce.h>
+#include <tbb/blocked_range.h>
 
 namespace kimi {
 
 MlaAttention::MlaAttention(const KimiConfig& config)
     : num_heads_(config.num_attention_heads)
     , head_dim_(config.hidden_size / config.num_attention_heads)
-    , rope_theta_(config.rope_theta)
-    , max_position_embeddings_(config.max_position_embeddings) {
+    , rope_theta_(config.rope_theta) {
     
-    // Initialize projection weights (would load from model in production)
-    q_proj_weights_ = std::make_unique<TensorPtr<float>>(zeros<float>(config.hidden_size, config.hidden_size));
-    k_proj_weights_ = std::make_unique<TensorPtr<float>>(zeros<float>(config.hidden_size, config.hidden_size));
-    v_proj_weights_ = std::make_unique<TensorPtr<float>>(zeros<float>(config.hidden_size, config.hidden_size));
-    o_proj_weights_ = std::make_unique<TensorPtr<float>>(zeros<float>(config.hidden_size, config.hidden_size));
+    // Initialize projection weights [7168, 7168]
+    wq_ = Eigen::MatrixXf::Zero(config.hidden_size, config.hidden_size);
+    wk_ = Eigen::MatrixXf::Zero(config.hidden_size, config.hidden_size);
+    wv_ = Eigen::MatrixXf::Zero(config.hidden_size, config.hidden_size);
+    wo_ = Eigen::MatrixXf::Zero(config.hidden_size, config.hidden_size);
 }
 
-TensorPtr<float> MlaAttention::apply_rope(const TensorPtr<float>& tensor,
-                                         const std::vector<std::size_t>& position_ids) const {
-    // Simplified RoPE implementation
-    // In production, would apply proper rotary position embedding
-    return tensor;  // Placeholder
+Eigen::VectorXf MlaAttention::apply_rope(const Eigen::VectorXf& tensor, std::size_t pos) const {
+    // Simplified RoPE - in production would apply proper rotary embeddings
+    // For now, return as-is (would need position-dependent rotation)
+    return tensor;
 }
 
-TensorPtr<float> MlaAttention::compute_attention(const TensorPtr<float>& q,
-                                                 const TensorPtr<float>& k,
-                                                 const TensorPtr<float>& v) const {
-    // Compute attention scores: Q @ K^T / sqrt(head_dim)
+Eigen::VectorXf MlaAttention::compute_attention(const Eigen::VectorXf& q,
+                                                const Eigen::VectorXf& k,
+                                                const Eigen::VectorXf& v,
+                                                KVCache& kv) const {
+    // Get cached K, V
+    std::size_t cache_size = kv.size();
+    if (cache_size == 0) {
+        // First token - no cache yet, return zero
+        return Eigen::VectorXf::Zero(q.size());
+    }
+    
+    auto [k_cache, v_cache] = kv.get_range(0, cache_size);
+    
+    // Compute attention scores: q @ k_cache^T / sqrt(head_dim)
     double scale = 1.0 / std::sqrt(static_cast<double>(head_dim_));
     
-    // Q @ K^T
-    auto attn_weights = std::make_shared<Tensor2D<float>>((*q) * k->transpose());
+    // q is [hidden], k_cache is [seq_len, hidden]
+    // scores = q^T @ k_cache^T = [seq_len]
+    Eigen::VectorXf scores = (*k_cache) * q;
+    scores *= static_cast<float>(scale);
     
-    // Scale
-    *attn_weights *= static_cast<float>(scale);
-    
-    // Softmax
-    // Simplified softmax (would use proper implementation)
-    auto max_vals = attn_weights->rowwise().maxCoeff();
-    for (std::size_t i = 0; i < attn_weights->rows(); ++i) {
-        attn_weights->row(i).array() -= max_vals(i);
-    }
-    *attn_weights = attn_weights->unaryExpr([](float x) {
-        return std::exp(x);
-    });
-    auto row_sums = attn_weights->rowwise().sum();
-    for (std::size_t i = 0; i < attn_weights->rows(); ++i) {
-        attn_weights->row(i).array() /= row_sums(i);
+    // Causal mask: only attend to previous tokens (already in cache order)
+    // Apply softmax
+    float max_score = scores.maxCoeff();
+    scores = (scores.array() - max_score).exp();
+    float sum = scores.sum();
+    if (sum > 0.0f) {
+        scores /= sum;
     }
     
-    // Attention @ V
-    auto result = std::make_shared<Tensor2D<float>>((*attn_weights) * (*v));
+    // Weighted sum: scores^T @ v_cache = [hidden]
+    Eigen::VectorXf out = scores.transpose() * (*v_cache);
     
-    return result;
+    return out;
 }
 
-TensorPtr<float> MlaAttention::forward(const TensorPtr<float>& xs,
-                                      const std::vector<std::size_t>& position_ids) const {
-    // Project Q, K, V
-    auto q = std::make_shared<Tensor2D<float>>((*xs) * (**q_proj_weights_));
-    auto k = std::make_shared<Tensor2D<float>>((*xs) * (**k_proj_weights_));
-    auto v = std::make_shared<Tensor2D<float>>((*xs) * (**v_proj_weights_));
+Eigen::VectorXf MlaAttention::forward(const Eigen::VectorXf& x, KVCache& kv) const {
+    // 1. Project Q, K, V
+    Eigen::VectorXf q = wq_ * x;
+    Eigen::VectorXf k = wk_ * x;
+    Eigen::VectorXf v = wv_ * x;
     
-    // Apply RoPE
-    q = apply_rope(q, position_ids);
-    k = apply_rope(k, position_ids);
+    // 2. Apply RoPE
+    std::size_t pos = kv.size();
+    q = apply_rope(q, pos);
+    k = apply_rope(k, pos);
     
-    // Reshape for multi-head attention
-    // Simplified: would properly reshape to (batch, seq_len, num_heads, head_dim)
-    // For now, compute attention directly
+    // 3. Compute attention (causal)
+    Eigen::VectorXf attn_out = compute_attention(q, k, v, kv);
     
-    // Compute attention
-    auto scores = compute_attention(q, k, v);
+    // 4. Append to KV cache
+    kv.append(k, v);
     
-    // Project output
-    auto output = std::make_shared<Tensor2D<float>>((*scores) * (**o_proj_weights_));
+    // 5. Output projection
+    Eigen::VectorXf out = wo_ * attn_out;
     
-    return output;
+    return out;
 }
 
 }  // namespace kimi
-
