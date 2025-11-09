@@ -670,6 +670,8 @@ const ExpertWeights* TieredMemory::load_expert(std::size_t expert_id) {
             }
             l1_cache_.erase(lru_id);
         }
+        // Reload current usage after eviction
+        current_usage = current_memory_usage_.load();
     }
     
     // Evict LRU if cache is full - and track memory freed
@@ -690,6 +692,8 @@ const ExpertWeights* TieredMemory::load_expert(std::size_t expert_id) {
                 }
             }
             l1_cache_.erase(lru_id);
+            // Update current usage after eviction
+            current_usage = current_memory_usage_.load();
         }
     }
     
@@ -702,7 +706,6 @@ const ExpertWeights* TieredMemory::load_expert(std::size_t expert_id) {
     
     // HARD LIMIT: Never exceed max_memory_bytes_ (70% of RAM)
     // Check if loading this expert would exceed the hard limit
-    std::uint64_t current_usage = current_memory_usage_.load();
     
     // If already at or over limit, evict first
     if (current_usage >= max_memory_bytes_) {
