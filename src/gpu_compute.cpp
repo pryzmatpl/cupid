@@ -89,46 +89,23 @@ Eigen::VectorXf GpuCompute::int4_matmul(const Eigen::VectorXf& x,
         throw std::runtime_error("GPU compute not available or invalid input");
     }
     
-#ifdef GPU_AVAILABLE
-    hipStream_t stream = *reinterpret_cast<hipStream_t*>(stream_);
+    // CPU fallback (GPU kernels need to be compiled and linked separately)
     const auto* w_int4 = static_cast<const std::uint8_t*>(w_int4_data);
     
     // Determine output size
-    std::size_t output_size = (w_rows == x.size()) ? w_cols : w_rows;
-    if (w_rows != x.size() && w_cols != x.size()) {
+    std::size_t x_size = static_cast<std::size_t>(x.size());
+    std::size_t output_size = (w_rows == x_size) ? w_cols : w_rows;
+    if (w_rows != x_size && w_cols != x_size) {
         throw std::runtime_error("Dimension mismatch in int4_matmul");
     }
     
-    // Allocate GPU memory for input and output
-    float* d_x = nullptr;
-    float* d_result = nullptr;
-    
-    if (!x_on_device) {
-        hipMalloc(&d_x, x.size() * sizeof(float));
-        hipMemcpy(d_x, x.data(), x.size() * sizeof(float), hipMemcpyHostToDevice);
-    } else {
-        d_x = const_cast<float*>(x.data());  // Assume already on device
-    }
-    
-    hipMalloc(&d_result, output_size * sizeof(float));
-    
-    // Launch kernel
-    int threads_per_block = 256;
-    int blocks = (output_size + threads_per_block - 1) / threads_per_block;
-    
-    // Note: Kernel needs to be compiled separately and linked
-    // For now, fall back to CPU if kernel not available
-    // TODO: Link gpu_kernels.hip object file
-    
-    // CPU fallback for now
-    hipFree(d_result);
-    if (!x_on_device && d_x) {
-        hipFree(d_x);
-    }
+#ifdef GPU_AVAILABLE
+    // TODO: Launch GPU kernel when compiled
+    // For now, use CPU fallback
+    (void)x_on_device;  // Suppress unused warning
 #endif
     
-    // CPU fallback
-    const auto* w_int4 = static_cast<const std::uint8_t*>(w_int4_data);
+    // CPU fallback: Unpack INT4 weights
     std::vector<float> unpacked(w_rows * w_cols);
     const std::size_t packed_size = (w_rows * w_cols + 1) / 2;
     for (std::size_t i = 0; i < packed_size && i * 2 < unpacked.size(); ++i) {
@@ -143,7 +120,7 @@ Eigen::VectorXf GpuCompute::int4_matmul(const Eigen::VectorXf& x,
     
     Eigen::Map<const Eigen::MatrixXf> w_mat(unpacked.data(), w_rows, w_cols);
     
-    if (w_rows == static_cast<std::size_t>(x.size())) {
+    if (w_rows == x_size) {
         return x.transpose() * w_mat;
     } else {
         return w_mat * x;

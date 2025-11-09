@@ -3,6 +3,10 @@
 #include <fstream>
 #include <stdexcept>
 
+#ifdef __HIP_PLATFORM_AMD__
+#include <hip/hip_runtime.h>
+#endif
+
 #ifdef _WIN32
 #include <windows.h>
 #else
@@ -104,7 +108,6 @@ void GpuShardManager::unmap_shard(std::size_t shard_id) {
     auto it = shard_cache_.find(shard_id);
     if (it != shard_cache_.end()) {
         void* ptr = it->second.first;
-        std::size_t size = it->second.second;
         
         // Free unified memory
         if (gpu_memory_ && ptr) {
@@ -142,6 +145,9 @@ void* GpuShardManager::mmap_shard_to_gpu(const std::filesystem::path& shard_path
 #ifdef __HIP_PLATFORM_AMD__
     hipError_t err = hipMemPrefetchAsync(unified_ptr, file_size, 0, nullptr);
     (void)err;  // Best effort - continue even if prefetch fails
+#else
+    (void)unified_ptr;  // Suppress unused warning
+    (void)file_size;
 #endif
     
     return unified_ptr;
