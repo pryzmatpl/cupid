@@ -222,7 +222,8 @@ TieredMemory::TieredMemory(const std::filesystem::path& shard_dir,
         total_ram = 32ULL * 1024 * 1024 * 1024;
     }
     
-    // Use 70% of RAM as hard limit (more conservative than 73% for buffer calculation)
+    // Use 70% of RAM as hard limit
+    // This accounts for: mmap overhead + expert weight copies + OS needs
     max_memory_bytes_ = static_cast<std::uint64_t>(total_ram * 0.70);
     
     // Calculate max mmap shards based on shard size
@@ -246,8 +247,8 @@ std::pair<void*, std::size_t> TieredMemory::get_shard_mmap(std::size_t shard_id)
         return {it->second.first.get(), it->second.second};
     }
     
-    // Check if we're over mmap limit - evict old ones
-    while (l2_mmaps_.size() >= max_mmap_shards_ && !mmap_lru_order_.empty()) {
+    // Check if we're over mmap limit OR memory limit - evict old ones
+    while ((l2_mmaps_.size() >= max_mmap_shards_ || current_memory_usage_.load() >= max_memory_bytes_) && !mmap_lru_order_.empty()) {
         std::size_t oldest_shard = mmap_lru_order_.front();
         mmap_lru_order_.pop_front();
         auto old_it = l2_mmaps_.find(oldest_shard);
@@ -257,6 +258,11 @@ std::pair<void*, std::size_t> TieredMemory::get_shard_mmap(std::size_t shard_id)
             l2_mmaps_.erase(old_it);
             current_memory_usage_ -= freed_size;
         }
+    }
+    
+    // HARD CHECK: Refuse to mmap if we're at or over limit
+    if (current_memory_usage_.load() >= max_memory_bytes_) {
+        throw std::runtime_error("Memory limit exceeded - cannot mmap shard " + std::to_string(shard_id));
     }
     
     // Lazy load shard
@@ -642,31 +648,99 @@ const ExpertWeights* TieredMemory::load_expert(std::size_t expert_id) {
         metrics_.nvme_reads++;  // Will need to read from NVMe
     }
     
-    // Check memory pressure and evict early if needed
+    // Check memory pressure and evict early if needed (at 85% threshold)
     std::uint64_t current_usage = current_memory_usage_.load();
-    if (current_usage > max_memory_bytes_ * 0.9) {
-        // Aggressive eviction when over 90% of limit
+    if (current_usage > max_memory_bytes_ * 0.85) {
+        // Aggressive eviction when over 85% of limit
         evict_old_mmaps();
-        // Also evict from L1 cache more aggressively
-        while (l1_cache_.size() > max_cache_size_ / 2 && !lru_order_.empty()) {
+        // Also evict from L1 cache more aggressively - track freed memory
+        while (l1_cache_.size() > max_cache_size_ / 2 && !lru_order_.empty() && current_memory_usage_.load() > max_memory_bytes_ * 0.80) {
             std::size_t lru_id = lru_order_.front();
             lru_order_.pop_front();
+            auto it = l1_cache_.find(lru_id);
+            if (it != l1_cache_.end()) {
+                const ExpertWeights* ew = it->second.get();
+                if (ew) {
+                    std::uint64_t freed = 0;
+                    if (ew->gate) freed += ew->gate->data.size();
+                    if (ew->up) freed += ew->up->data.size();
+                    if (ew->down) freed += ew->down->data.size();
+                    current_memory_usage_ -= freed;
+                }
+            }
             l1_cache_.erase(lru_id);
         }
     }
     
-    // Evict LRU if cache is full
+    // Evict LRU if cache is full - and track memory freed
     if (l1_cache_.size() >= max_cache_size_) {
         if (!lru_order_.empty()) {
             std::size_t lru_id = lru_order_.front();
             lru_order_.pop_front();
+            // Calculate freed memory
+            auto it = l1_cache_.find(lru_id);
+            if (it != l1_cache_.end()) {
+                const ExpertWeights* ew = it->second.get();
+                if (ew) {
+                    std::uint64_t freed = 0;
+                    if (ew->gate) freed += ew->gate->data.size();
+                    if (ew->up) freed += ew->up->data.size();
+                    if (ew->down) freed += ew->down->data.size();
+                    current_memory_usage_ -= freed;
+                }
+            }
             l1_cache_.erase(lru_id);
         }
+    }
+    
+    // Calculate expert weight size BEFORE loading to check memory limits
+    // Each expert: gate + up + down = 3 * (hidden * intermediate / 2) bytes (INT4 packed)
+    std::uint64_t gate_size = (static_cast<std::uint64_t>(hidden_size_) * intermediate_size_ + 1) / 2;
+    std::uint64_t up_size = gate_size;
+    std::uint64_t down_size = (static_cast<std::uint64_t>(intermediate_size_) * hidden_size_ + 1) / 2;
+    std::uint64_t expert_size = gate_size + up_size + down_size;
+    
+    // HARD LIMIT: Never exceed max_memory_bytes_ (70% of RAM)
+    // Check if loading this expert would exceed the hard limit
+    std::uint64_t current_usage = current_memory_usage_.load();
+    
+    // If already at or over limit, evict first
+    if (current_usage >= max_memory_bytes_) {
+        evict_old_mmaps();
+        // Aggressively evict from L1 cache
+        while (l1_cache_.size() > 1 && !lru_order_.empty() && current_memory_usage_.load() >= max_memory_bytes_) {
+            std::size_t lru_id = lru_order_.front();
+            lru_order_.pop_front();
+            auto it = l1_cache_.find(lru_id);
+            if (it != l1_cache_.end()) {
+                const ExpertWeights* ew = it->second.get();
+                if (ew) {
+                    std::uint64_t freed = 0;
+                    if (ew->gate) freed += ew->gate->data.size();
+                    if (ew->up) freed += ew->up->data.size();
+                    if (ew->down) freed += ew->down->data.size();
+                    current_memory_usage_ -= freed;
+                }
+            }
+            l1_cache_.erase(lru_id);
+        }
+        current_usage = current_memory_usage_.load();
+    }
+    
+    // HARD CHECK: Refuse to load if it would exceed limit
+    if (current_usage + expert_size > max_memory_bytes_) {
+        // Cannot load - would exceed hard limit
+        throw std::runtime_error("Memory limit exceeded - cannot load expert " + std::to_string(expert_id) + 
+                                " (usage: " + std::to_string(current_usage) + " + " + std::to_string(expert_size) + 
+                                " > limit: " + std::to_string(max_memory_bytes_) + ")");
     }
     
     // Load from L2 (mmap) - shard may already be mmapped if in buffer
     auto [mmap_ptr, file_size] = get_shard_mmap(shard_id);
     ExpertWeights weights = parse_expert_from_mmap(mmap_ptr, file_size, shard_id, expert_in_shard, hidden_size_, intermediate_size_);
+    
+    // Track memory usage for expert weights (actual data copies)
+    current_memory_usage_ += expert_size;
     
     // Insert into L1 cache
     auto weights_ptr = std::make_unique<ExpertWeights>(std::move(weights));
@@ -767,32 +841,39 @@ void TieredMemory::prefetch_experts(const std::vector<std::size_t>& expert_ids) 
         max_prefetch = 1;  // At least 1
     }
     
-    // Check memory pressure before prefetching
-    if (current_memory_usage_.load() > max_memory_bytes_ * 0.8) {
-        // Skip prefetching if memory pressure is high
+    // Check memory pressure before prefetching - be very conservative
+    std::uint64_t current_usage = current_memory_usage_.load();
+    if (current_usage > max_memory_bytes_ * 0.65) {
+        // Skip prefetching if memory pressure is high (65% threshold - leave room)
         return;
     }
     
-    // Parallel prefetch using TBB, but limited
+    // Sequential prefetch to avoid memory spikes (parallel can cause OOM)
     std::vector<std::size_t> limited_ids(expert_ids.begin(), expert_ids.begin() + std::min(max_prefetch, expert_ids.size()));
-    tbb::parallel_for(
-        tbb::blocked_range<std::size_t>(0, limited_ids.size()),
-        [this, &limited_ids](const tbb::blocked_range<std::size_t>& range) {
-            for (std::size_t i = range.begin(); i < range.end(); ++i) {
-                // Check memory pressure during prefetch
-                if (current_memory_usage_.load() > max_memory_bytes_ * 0.85) {
-                    break;  // Stop if memory pressure increases
-                }
-                load_expert(limited_ids[i]);
-            }
+    for (std::size_t expert_id : limited_ids) {
+        // HARD CHECK: Never prefetch if we're at or over limit
+        current_usage = current_memory_usage_.load();
+        if (current_usage >= max_memory_bytes_) {
+            break;  // Hard stop at limit
         }
-    );
+        // Also stop if approaching limit (70% threshold)
+        if (current_usage > max_memory_bytes_ * 0.70) {
+            break;
+        }
+        try {
+            load_expert(expert_id);
+        } catch (const std::runtime_error&) {
+            // Memory limit hit - stop prefetching
+            break;
+        }
+    }
 }
 
 void TieredMemory::prefetch_shards(const std::vector<std::size_t>& expert_ids) {
-    // Check memory pressure before prefetching
-    if (current_memory_usage_.load() > max_memory_bytes_ * 0.8) {
-        // Skip prefetching if memory pressure is high
+    // Check memory pressure before prefetching - be conservative
+    std::uint64_t current_usage = current_memory_usage_.load();
+    if (current_usage > max_memory_bytes_ * 0.65) {
+        // Skip prefetching if memory pressure is high (65% threshold)
         return;
     }
     
@@ -815,9 +896,14 @@ void TieredMemory::prefetch_shards(const std::vector<std::size_t>& expert_ids) {
     // Load shards into buffer sequentially to avoid memory spikes
     // (parallel loading can cause too many mmaps at once)
     for (std::size_t shard_id : shard_ids) {
-        // Check memory pressure during prefetch
-        if (current_memory_usage_.load() > max_memory_bytes_ * 0.85) {
-            break;  // Stop if memory pressure increases
+        // HARD CHECK: Never prefetch if at or over limit
+        current_usage = current_memory_usage_.load();
+        if (current_usage >= max_memory_bytes_) {
+            break;  // Hard stop at limit
+        }
+        // Also stop if approaching limit (70% threshold)
+        if (current_usage > max_memory_bytes_ * 0.70) {
+            break;
         }
         load_shard_into_buffer(shard_id);
     }
