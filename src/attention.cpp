@@ -18,16 +18,11 @@ MlaAttention::MlaAttention(const KimiConfig& config)
     // 4 matrices = ~820MB per layer
     // These should ideally be loaded from shards, not allocated here
     // For now, zero-initialize (weights should come from model files)
-    std::uint64_t attn_weight_size = static_cast<std::uint64_t>(config.hidden_size) * config.hidden_size * sizeof(float) * 4;  // 4 matrices
-    
+    // NOTE: Memory tracking is done at model level when layers are created
     wq_ = Eigen::MatrixXf::Zero(config.hidden_size, config.hidden_size);
     wk_ = Eigen::MatrixXf::Zero(config.hidden_size, config.hidden_size);
     wv_ = Eigen::MatrixXf::Zero(config.hidden_size, config.hidden_size);
     wo_ = Eigen::MatrixXf::Zero(config.hidden_size, config.hidden_size);
-    
-    // NOTE: Attention weights are currently zero-initialized and not tracked
-    // In production, these should be loaded from shards on-demand
-    // Tracking them would require passing memory manager to attention constructor
 }
 
 // RoPE implementation moved to rope.cpp
@@ -50,7 +45,7 @@ Eigen::VectorXf MlaAttention::compute_attention(const Eigen::VectorXf& q,
     
     // q is [hidden], k_cache is [seq_len, hidden]
     // scores = q^T @ k_cache^T = [seq_len]
-    Eigen::VectorXf scores = (*k_cache) * q;
+    Eigen::VectorXf scores = k_cache * q;
     scores *= static_cast<float>(scale);
     
     // Causal mask: only attend to previous tokens (already in cache order)
@@ -63,7 +58,7 @@ Eigen::VectorXf MlaAttention::compute_attention(const Eigen::VectorXf& q,
     }
     
     // Weighted sum: scores^T @ v_cache = [hidden]
-    Eigen::VectorXf out = scores.transpose() * (*v_cache);
+    Eigen::VectorXf out = scores.transpose() * v_cache;
     
     return out;
 }
@@ -79,7 +74,7 @@ Eigen::VectorXf MlaAttention::get_attention_weights(const Eigen::VectorXf& q, KV
     
     // Compute attention scores: q @ k_cache^T / sqrt(head_dim)
     double scale = 1.0 / std::sqrt(static_cast<double>(head_dim_));
-    Eigen::VectorXf scores = (*k_cache) * q;
+    Eigen::VectorXf scores = k_cache * q;
     scores *= static_cast<float>(scale);
     
     // Apply softmax

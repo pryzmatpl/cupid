@@ -1,5 +1,6 @@
 #include "kimi/memory.hpp"
 #include "kimi/safetensors.hpp"
+#include "kimi/memory_monitor.hpp"
 #include <algorithm>
 #include <fstream>
 #include <stdexcept>
@@ -740,6 +741,12 @@ const ExpertWeights* TieredMemory::load_expert(std::size_t expert_id) {
     
     // HARD CHECK: Refuse to load if it would exceed limit
     if (current_usage + expert_size > max_memory_bytes_) {
+        // Check for memory leak (actual > tracked)
+        auto& monitor = MemoryMonitor::instance();
+        if (monitor.check_memory_leak(current_usage, 1.3)) {
+            monitor.log_status(current_usage);
+            throw std::runtime_error("Memory leak detected: actual RSS exceeds tracked memory by >30%");
+        }
         // Cannot load - would exceed hard limit
         throw std::runtime_error("Memory limit exceeded - cannot load expert " + std::to_string(expert_id) + 
                                 " (usage: " + std::to_string(current_usage) + " + " + std::to_string(expert_size) + 

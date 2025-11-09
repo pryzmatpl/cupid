@@ -34,7 +34,9 @@ public:
     }
     
     /// Get K, V for positions [start, end)
-    std::pair<TensorPtr<float>, TensorPtr<float>>
+    /// CRITICAL: Returns views (no copy) to avoid untracked allocations
+    /// Caller must ensure views are not used after cache is modified
+    std::pair<Eigen::Map<const Tensor2D<float>>, Eigen::Map<const Tensor2D<float>>>
     get_range(std::size_t start, std::size_t end) const {
         std::lock_guard<std::mutex> lock(mutex_);
         
@@ -43,14 +45,22 @@ public:
         }
         
         std::size_t len = end - start;
-        auto k_slice = std::make_shared<Tensor2D<float>>(
-            k_cache_->block(start, 0, len, k_cache_->cols())
-        );
-        auto v_slice = std::make_shared<Tensor2D<float>>(
-            v_cache_->block(start, 0, len, v_cache_->cols())
-        );
+        if (len == 0) {
+            // Return empty views
+            return {
+                Eigen::Map<const Tensor2D<float>>(nullptr, 0, 0),
+                Eigen::Map<const Tensor2D<float>>(nullptr, 0, 0)
+            };
+        }
         
-        return {k_slice, v_slice};
+        // Return views (no copy) - data is owned by k_cache_/v_cache_
+        const float* k_data = k_cache_->data() + start * k_cache_->cols();
+        const float* v_data = v_cache_->data() + start * v_cache_->cols();
+        
+        return {
+            Eigen::Map<const Tensor2D<float>>(k_data, len, k_cache_->cols()),
+            Eigen::Map<const Tensor2D<float>>(v_data, len, v_cache_->cols())
+        };
     }
     
     std::size_t size() const {

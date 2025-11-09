@@ -41,9 +41,9 @@ TEST(KVCacheTest, GetRange) {
     
     auto [k_slice, v_slice] = kv.get_range(0, 2);
     
-    EXPECT_EQ(k_slice->rows(), 2);
-    EXPECT_EQ(v_slice->rows(), 2);
-    EXPECT_EQ(k_slice->cols(), 128);
+    EXPECT_EQ(k_slice.rows(), 2);
+    EXPECT_EQ(v_slice.rows(), 2);
+    EXPECT_EQ(k_slice.cols(), 128);
 }
 
 TEST(KVCacheTest, GetRange_OutOfBounds) {
@@ -55,7 +55,7 @@ TEST(KVCacheTest, GetRange_OutOfBounds) {
     
     auto [k_slice, v_slice] = kv.get_range(0, 100);
     
-    EXPECT_EQ(k_slice->rows(), 1);  // Clamped to actual size
+    EXPECT_EQ(k_slice.rows(), 1);  // Clamped to actual size
 }
 
 TEST(KVCacheTest, Clear) {
