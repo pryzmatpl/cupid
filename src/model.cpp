@@ -128,8 +128,8 @@ KimiModel::KimiModel()
     );
     
     // Initialize layers with GPU compute
-    layers_.reserve(config_.num_layers);
-    for (int i = 0; i < config_.num_layers; ++i) {
+    layers_.reserve(config_.num_hidden_layers);
+    for (std::size_t i = 0; i < config_.num_hidden_layers; ++i) {
         layers_.emplace_back(config_, memory_, gpu_compute);
     }
 }
@@ -149,8 +149,8 @@ void KimiModel::load(const std::filesystem::path& dir) {
     
     // Reinitialize layers with GPU compute
     layers_.clear();
-    layers_.reserve(config_.num_layers);
-    for (int i = 0; i < config_.num_layers; ++i) {
+    layers_.reserve(config_.num_hidden_layers);
+    for (std::size_t i = 0; i < config_.num_hidden_layers; ++i) {
         layers_.emplace_back(config_, memory_, gpu_compute);
     }
     

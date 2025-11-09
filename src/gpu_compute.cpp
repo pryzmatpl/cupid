@@ -64,7 +64,8 @@ void GpuCompute::initialize() {
 void GpuCompute::cleanup() {
     if (stream_) {
 #ifdef GPU_AVAILABLE
-        hipStreamDestroy(*reinterpret_cast<hipStream_t*>(&stream_));
+        hipError_t err = hipStreamDestroy(*reinterpret_cast<hipStream_t*>(&stream_));
+        (void)err;  // Suppress unused warning - error handling can be added later
 #endif
         stream_ = nullptr;
     }
@@ -75,7 +76,7 @@ Eigen::VectorXf GpuCompute::int4_matmul(const Eigen::VectorXf& x,
                                          const void* w_int4_data,
                                          std::size_t w_rows,
                                          std::size_t w_cols,
-                                         bool x_on_device) {
+                                         bool /* x_on_device */) {
     if (!available_ || !w_int4_data) {
         // CPU fallback
         throw std::runtime_error("GPU compute not available or invalid input");
@@ -111,7 +112,7 @@ Eigen::VectorXf GpuCompute::int4_matmul(const Eigen::VectorXf& x,
 
 void GpuCompute::matmul(const float* A, const float* B, float* C,
                         std::size_t m, std::size_t k, std::size_t n,
-                        bool A_on_device, bool B_on_device, bool C_on_device) {
+                        bool /* A_on_device */, bool /* B_on_device */, bool /* C_on_device */) {
     if (!available_) {
         // CPU fallback
         Eigen::Map<const Eigen::MatrixXf> A_mat(const_cast<float*>(A), m, k);
@@ -133,27 +134,11 @@ Eigen::VectorXf GpuCompute::attention(const Eigen::VectorXf& q,
                                       const Eigen::MatrixXf& k,
                                       const Eigen::MatrixXf& v,
                                       std::size_t head_dim) {
-    if (!available_) {
-        // CPU fallback
-        const std::size_t seq_len = k.rows();
-        Eigen::VectorXf scores = q.transpose() * k.transpose();
-        scores /= std::sqrt(static_cast<float>(head_dim));
-        
-        // Softmax
-        float max_score = scores.maxCoeff();
-        scores = (scores.array() - max_score).exp();
-        float sum = scores.sum();
-        scores /= sum;
-        
-        return v.transpose() * scores;
-    }
-    
-    // GPU implementation would go here
-    // For now, use CPU fallback
-    const std::size_t seq_len = k.rows();
+    // CPU fallback (GPU implementation can be added later)
     Eigen::VectorXf scores = q.transpose() * k.transpose();
     scores /= std::sqrt(static_cast<float>(head_dim));
     
+    // Softmax
     float max_score = scores.maxCoeff();
     scores = (scores.array() - max_score).exp();
     float sum = scores.sum();
@@ -192,7 +177,8 @@ void GpuCompute::synchronize() {
     }
     
 #ifdef GPU_AVAILABLE
-    hipStreamSynchronize(*reinterpret_cast<hipStream_t*>(&stream_));
+    hipError_t err = hipStreamSynchronize(*reinterpret_cast<hipStream_t*>(&stream_));
+    (void)err;  // Suppress unused warning - error handling can be added later
 #endif
 }
 

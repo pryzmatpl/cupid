@@ -158,7 +158,8 @@ void GpuMemoryManager::copy_host_to_device(void* dst, const void* src, std::size
     }
     
 #ifdef GPU_AVAILABLE
-    hipMemcpy(dst, src, bytes, hipMemcpyHostToDevice);
+    hipError_t err = hipMemcpy(dst, src, bytes, hipMemcpyHostToDevice);
+    (void)err;  // Suppress unused warning - error handling can be added later
 #endif
 }
 
@@ -168,7 +169,8 @@ void GpuMemoryManager::copy_device_to_host(void* dst, const void* src, std::size
     }
     
 #ifdef GPU_AVAILABLE
-    hipMemcpy(dst, src, bytes, hipMemcpyDeviceToHost);
+    hipError_t err = hipMemcpy(dst, src, bytes, hipMemcpyDeviceToHost);
+    (void)err;  // Suppress unused warning - error handling can be added later
 #endif
 }
 
@@ -185,7 +187,8 @@ void GpuMemoryManager::synchronize() {
     }
     
 #ifdef GPU_AVAILABLE
-    hipDeviceSynchronize();
+    hipError_t err = hipDeviceSynchronize();
+    (void)err;  // Suppress unused warning - error handling can be added later
 #endif
 }
 
