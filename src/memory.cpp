@@ -397,6 +397,7 @@ void TieredMemory::prefetch_shards_attention_informed(const std::vector<std::siz
     
     // Current implementation: router-based prefetching is the primary mechanism
     // Attention weights can be used to refine prefetching in future iterations
+    (void)attention_weights;  // Suppress unused parameter warning
 }
 
 }  // namespace kimi
