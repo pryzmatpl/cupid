@@ -303,7 +303,7 @@ cmake --build build -DBUILD_BENCHMARKS=ON
 
 ## Roadmap
 
-### Phase 1: Multi-Model Support (Q2 2024)
+### Phase 1: Multi-Model Support (Q2 2026)
 
 - [ ] **Llama 3** integration
   - Architecture adaptation for standard transformer
@@ -324,7 +324,7 @@ cmake --build build -DBUILD_BENCHMARKS=ON
   - Plugin-based architecture for new models
   - Unified API across model families
 
-### Phase 2: GPU Acceleration (Q3-Q4 2024)
+### Phase 2: GPU Acceleration (Q3-Q4 2026)
 
 #### 2.1 Kernel Optimization (Target: 10x)
 - [ ] **Custom INT4 Kernels**
@@ -385,7 +385,7 @@ cmake --build build -DBUILD_BENCHMARKS=ON
   - Multi-stream execution
   - CPU-GPU pipeline parallelism
 
-### Phase 3: Production Features (Q1 2025)
+### Phase 3: Production Features (Q1 2026)
 
 - [ ] **API Server**
   - REST API for inference
@@ -407,10 +407,10 @@ cmake --build build -DBUILD_BENCHMARKS=ON
 | Phase | Target Improvement | Cumulative | Timeline |
 |-------|-------------------|------------|----------|
 | Current | Baseline | 1x | Now |
-| Phase 2.1 | Kernel Optimization | 10x | Q3 2024 |
-| Phase 2.2 | Memory Optimization | 50x | Q3 2024 |
-| Phase 2.3 | System Optimization | 100x | Q4 2024 |
-| Phase 2.4 | Compiler/Runtime | 100x+ | Q4 2024 |
+| Phase 2.1 | Kernel Optimization | 10x | Q3 2026 |
+| Phase 2.2 | Memory Optimization | 50x | Q3 2026 |
+| Phase 2.3 | System Optimization | 100x | Q4 2026 |
+| Phase 2.4 | Compiler/Runtime | 100x+ | Q4 2026 |
 
 ## Project Structure
 
