@@ -15,15 +15,15 @@
 
 **Cupid** is a production-grade, open-source inference engine that enables efficient execution of large language models (LLMs) on AMD hardware through a unified CPU-GPU-NVMe memory architecture. Built with C++23 and ROCm, Cupid democratizes access to state-of-the-art AI models by leveraging AMD GPUs and CPUs in a seamless, memory-efficient pipeline.
 
-This project implements a three-tier memory hierarchy (GPU VRAM → CPU RAM → NVMe) with intelligent prefetching, enabling inference of 1T-parameter models on consumer and professional AMD hardware. Our architecture achieves significant performance improvements through GPU acceleration while maintaining backward compatibility with CPU-only execution.
+This project implements a three-tier memory hierarchy (GPU VRAM → CPU RAM → NVMe) with intelligent prefetching and comprehensive memory tracking, enabling inference of 1T-parameter models on consumer and professional AMD hardware. Our architecture achieves significant performance improvements through GPU acceleration while maintaining backward compatibility with CPU-only execution.
 
 ## Key Features
 
 ### 🚀 **Performance & Scalability**
-- **GPU Acceleration**: ROCm/HIP-based compute offloading for matrix operations
+- **GPU Acceleration**: ROCm/HIP-based compute infrastructure (CPU fallback currently active)
 - **Unified Memory**: Zero-copy transfers between CPU and GPU via ROCm unified memory
 - **Three-Tier Memory**: L0 (GPU VRAM) → L1 (CPU RAM) → L2 (NVMe) with intelligent prefetching
-- **Hybrid Execution**: Automatic CPU-GPU workload distribution
+- **Hybrid Execution**: Automatic CPU-GPU workload distribution (GPU kernels in development)
 
 ### 🧠 **Model Support**
 - **Kimi-K2-Thinking**: Full support for 1T-parameter MoE model (384 experts, 8 active)
@@ -32,6 +32,8 @@ This project implements a three-tier memory hierarchy (GPU VRAM → CPU RAM → 
 
 ### 🛡️ **Safety & Reliability**
 - **Memory Safety**: RAII, smart pointers, zero raw pointers in public API
+- **Memory Tracking**: Comprehensive tracking of all allocations with hard 70% RAM limit
+- **Memory Monitoring**: Runtime RSS monitoring to detect memory leaks
 - **Thread Safety**: Shared mutexes for concurrent access
 - **Graceful Degradation**: Automatic fallback to CPU if GPU unavailable
 - **Exception Safety**: Guaranteed resource cleanup
@@ -42,6 +44,43 @@ This project implements a three-tier memory hierarchy (GPU VRAM → CPU RAM → 
 - **Tested**: Full unit test coverage with GPU integration tests
 - **Documented**: Detailed architecture documentation and research notes
 
+## Memory Management
+
+### Comprehensive Memory Tracking
+
+Cupid implements rigorous memory tracking to prevent system stalls:
+
+- **Hard Memory Limit**: 70% of total system RAM (configurable)
+- **Pre-allocation Checks**: All large allocations check limits before allocating
+- **Tracked Allocations**:
+  - Embedding matrices (~4.5GB)
+  - KV cache (32K tokens, ~1.8GB)
+  - Layer weights (attention + router, ~13.2GB for 61 layers)
+  - Expert cache (L1 RAM copies)
+  - MMAP shards (L2 NVMe memory-mapped files)
+- **Zero-Copy Views**: KV cache uses `Eigen::Map` views instead of copies to avoid untracked allocations
+- **Runtime Monitoring**: `MemoryMonitor` reads actual RSS from `/proc/self/status` to detect leaks
+
+### Memory Architecture
+
+```
+┌─────────────────────────────────────────────────────────────┐
+│                    Memory Hierarchy                          │
+├─────────────────────────────────────────────────────────────┤
+│                                                               │
+│  L0 (GPU VRAM): Hot expert weights (FIFO eviction)         │
+│  L1 (CPU RAM):  Warm expert cache (LRU, 32 experts)       │
+│                 + Prefetched shards (circular buffer)       │
+│                 + KV cache (32K tokens, zero-copy views)      │
+│                 + Layer weights (attention + router)          │
+│                 + Embeddings (~4.5GB)                        │
+│  L2 (NVMe):     All 62 shards (memory-mapped, LRU eviction)  │
+│                                                               │
+│  Hard Limit: 70% of total RAM (prevents system stalls)      │
+│  Tracking: All allocations tracked, pre-checked, monitored  │
+└─────────────────────────────────────────────────────────────┘
+```
+
 ## Scientific Background
 
 ### Memory Hierarchy Optimization
@@ -49,8 +88,8 @@ This project implements a three-tier memory hierarchy (GPU VRAM → CPU RAM → 
 Cupid implements a novel three-tier memory architecture inspired by cache hierarchy principles in computer architecture. The system optimizes data locality by:
 
 1. **L0 (GPU VRAM)**: Hot expert weights and active KV cache (80% utilization target)
-2. **L1 (CPU RAM)**: Warm expert cache and prefetched shards (73% utilization)
-3. **L2 (NVMe)**: All model shards via memory-mapped files (zero-copy access)
+2. **L1 (CPU RAM)**: Warm expert cache, layer weights, embeddings, and prefetched shards (70% hard limit)
+3. **L2 (NVMe)**: All model shards via memory-mapped files (zero-copy access, LRU eviction)
 
 This design minimizes data movement and maximizes GPU utilization while respecting memory constraints at each tier.
 
@@ -85,12 +124,16 @@ INT4 quantization reduces model size by 75% while maintaining inference quality.
 │                                                               │
 │  ┌──────────────────────────────────────────────────────┐  │
 │  │              GPU Compute (ROCm/HIP)                   │  │
-│  │  • INT4 MatMul  • Attention  • Expert FFN           │  │
+│  │  • Infrastructure ready                                │  │
+│  │  • INT4 MatMul (CPU fallback)                          │  │
+│  │  • Attention (CPU fallback)                            │  │
+│  │  • Expert FFN (CPU fallback)                           │  │
 │  └──────────────────────────────────────────────────────┘  │
 │                                                               │
 │  ┌──────────────────────────────────────────────────────┐  │
 │  │              CPU Control Flow                         │  │
-│  │  • Routing  • Layer Orchestration  • Tokenization   │  │
+│  │  • Routing  • Layer Orchestration  • Tokenization     │  │
+│  │  • Memory Tracking  • Prefetching  • Eviction       │  │
 │  └──────────────────────────────────────────────────────┘  │
 └─────────────────────────────────────────────────────────────┘
 ```
@@ -98,18 +141,20 @@ INT4 quantization reduces model size by 75% while maintaining inference quality.
 ### Component Architecture
 
 - **GpuMemoryManager**: ROCm unified memory allocation and management
-- **GpuCompute**: GPU kernel execution and compute offloading
-- **TieredMemory**: Three-tier memory hierarchy with prefetching
+- **GpuCompute**: GPU kernel execution infrastructure (CPU fallback active)
+- **TieredMemory**: Three-tier memory hierarchy with prefetching and comprehensive tracking
+- **MemoryMonitor**: Runtime RSS monitoring to detect memory leaks
 - **DecoderLayer**: Hybrid CPU-GPU execution for transformer layers
 - **MoERouter**: Expert selection and routing logic
+- **KVCache**: Zero-copy view-based cache (no untracked allocations)
 
 ## Installation
 
 ### Prerequisites
 
 #### System Requirements
-- **AMD GPU**: RDNA2/RDNA3 architecture (RX 6000/7000 series or equivalent)
-- **ROCm**: Version 5.7+ installed system-wide
+- **AMD GPU**: RDNA2/RDNA3 architecture (RX 6000/7000 series or equivalent) - Optional
+- **ROCm**: Version 5.7+ installed system-wide (optional, for GPU support)
 - **CPU**: AMD Threadripper or Ryzen (recommended) or any x86_64
 - **RAM**: 32GB+ recommended (96GB+ for optimal performance)
 - **Storage**: NVMe SSD recommended for model storage
@@ -118,12 +163,12 @@ INT4 quantization reduces model size by 75% while maintaining inference quality.
 - **C++23 Compiler**: GCC 13+, Clang 17+, or MSVC 19.30+
 - **CMake**: 3.25+
 - **Conan**: 2.0+ (for dependency management)
-- **ROCm**: Installed at `/opt/rocm` or system paths
+- **ROCm**: Installed at `/opt/rocm` or system paths (optional)
 
 ### Quick Install
 
 ```bash
-# 1. Install ROCm (if not already installed)
+# 1. Install ROCm (optional, for GPU support)
 # On Arch Linux:
 sudo pacman -S rocm-dev rocm-hip-sdk
 
@@ -171,20 +216,30 @@ See [BUILD.md](BUILD.md) for comprehensive build instructions, including:
 
 ### GPU Acceleration
 
-GPU acceleration is **automatic** when ROCm is detected. The system will:
+GPU acceleration infrastructure is in place, but currently uses CPU fallback for compute operations. The system will:
 1. Detect available AMD GPUs
 2. Allocate unified memory for expert weights
-3. Offload compute-intensive operations to GPU
-4. Fall back to CPU if GPU unavailable
+3. Use CPU fallback for compute operations (GPU kernels in development)
+4. Fall back to CPU-only if GPU unavailable
 
-To verify GPU usage:
+To verify GPU detection:
 ```bash
 # Check ROCm status
 rocm-smi
 
-# Run inference and monitor GPU
-rocm-smi -d 0 --showuse
+# Run inference (will detect GPU but use CPU fallback)
 ./build/kimi-cpu-infer --prompt "Test" --max-tokens 100
+```
+
+### Memory Monitoring
+
+The system includes runtime memory monitoring to detect leaks:
+
+```bash
+# Memory monitoring is automatic
+# If actual RSS exceeds tracked memory by >30%, warnings are logged
+./build/kimi-cpu-infer --prompt "Test" --max-tokens 100
+# Look for [MemoryMonitor] messages in output
 ```
 
 ### Advanced Configuration
@@ -206,16 +261,16 @@ rocm-smi -d 0 --showuse
 
 | Configuration | Throughput | First Token Latency | Memory Usage |
 |--------------|------------|---------------------|--------------|
-| CPU Only (24 threads) | 5-10 tokens/sec | ~300ms | ~80GB RAM |
-| GPU Accelerated | 10-20 tokens/sec | ~200ms | ~80GB RAM + GPU VRAM |
-| Target (Roadmap) | 500-1000 tokens/sec | <50ms | Optimized |
+| CPU Only (24 threads) | 5-10 tokens/sec | ~300ms | ~20GB tracked (70% limit enforced) |
+| GPU Infrastructure | Same as CPU (fallback) | Same | Same + GPU VRAM allocation |
 
 ### Memory Efficiency
 
+- **Memory Tracking**: All allocations tracked, 70% hard limit enforced
+- **Zero-Copy Views**: KV cache uses views, no untracked allocations
 - **Shard Hit Rate**: >90% with router-based prefetching
 - **NVMe I/O Reduction**: ~90% compared to naive loading
-- **GPU Memory Pressure**: Maintains <80% utilization
-- **CPU RAM Usage**: ~73% of available RAM for model data
+- **Memory Leak Detection**: Runtime RSS monitoring
 
 ### Benchmarking
 
@@ -227,6 +282,24 @@ cmake --build build -DBUILD_BENCHMARKS=ON
 # Run benchmarks
 ./build/kimi-cpu-infer-bench
 ```
+
+## Known Limitations
+
+### Current State
+
+1. **GPU Compute**: Infrastructure ready, but compute operations use CPU fallback
+   - GPU kernels for INT4 matmul, attention, and expert FFN are placeholders
+   - ROCm unified memory allocation works correctly
+   - GPU detection and initialization functional
+
+2. **Memory Tracking**: Comprehensive but may miss some Eigen temporary allocations
+   - All major allocations tracked (embeddings, KV cache, layer weights, experts)
+   - Small temporary Eigen vectors in forward pass not tracked (short-lived)
+   - Runtime monitoring detects leaks if actual RSS > tracked by 30%
+
+3. **Performance**: CPU-only performance, GPU acceleration pending
+   - Current: 5-10 tokens/sec on CPU
+   - Target: 100x improvement with GPU kernels (roadmap)
 
 ## Roadmap
 
@@ -251,7 +324,7 @@ cmake --build build -DBUILD_BENCHMARKS=ON
   - Plugin-based architecture for new models
   - Unified API across model families
 
-### Phase 2: 100x Performance Optimization (Q3-Q4 2024)
+### Phase 2: GPU Acceleration (Q3-Q4 2024)
 
 #### 2.1 Kernel Optimization (Target: 10x)
 - [ ] **Custom INT4 Kernels**
@@ -322,7 +395,7 @@ cmake --build build -DBUILD_BENCHMARKS=ON
 - [ ] **Monitoring & Observability**
   - Performance metrics collection
   - GPU utilization monitoring
-  - Memory usage tracking
+  - Memory usage tracking (enhanced)
 
 - [ ] **Distributed Inference**
   - Multi-node support
@@ -347,16 +420,23 @@ cupid/
 │   ├── gpu_memory.hpp     # GPU memory management
 │   ├── gpu_compute.hpp    # GPU compute abstraction
 │   ├── memory.hpp         # Tiered memory system
+│   ├── memory_monitor.hpp # Runtime memory monitoring
+│   ├── kv_cache.hpp       # Zero-copy KV cache (views)
 │   ├── model.hpp           # Model architecture
 │   └── ...
 ├── src/                  # Implementation
 │   ├── gpu_memory.cpp     # ROCm memory operations
-│   ├── gpu_compute.cpp    # GPU kernels
+│   ├── gpu_compute.cpp    # GPU kernels (CPU fallback)
+│   ├── memory.cpp         # Memory tracking & management
 │   └── ...
 ├── tests/                 # Unit tests
 │   ├── test_gpu_memory.cpp
 │   ├── test_gpu_compute.cpp
+│   ├── test_memory.cpp
 │   └── ...
+├── tools/                 # Diagnostic tools
+│   ├── memory_diagnostic.cpp
+│   └── strace_memory.sh
 ├── docs/                  # Documentation
 │   ├── AMD_GPU_INTEGRATION_PROMPT.md
 │   └── shard_prefetching_math.md
@@ -370,8 +450,9 @@ We welcome contributions! Please see [CONTRIBUTING.md](CONTRIBUTING.md) for guid
 
 ### Areas for Contribution
 
+- **GPU Kernels**: Implement ROCm kernels for INT4 matmul, attention, expert FFN
 - **Model Support**: Implement support for new LLM architectures
-- **Kernel Development**: Optimize GPU kernels for better performance
+- **Memory Optimization**: Improve memory tracking and reduce overhead
 - **Testing**: Expand test coverage and add integration tests
 - **Documentation**: Improve docs and add tutorials
 - **Benchmarking**: Add performance benchmarks for different configurations
@@ -404,6 +485,7 @@ cmake --build build/debug
 - **MoE Routing**: Based on Shazeer et al., "Outrageously Large Neural Networks" (2017)
 - **INT4 Quantization**: Following Dettmers et al., "QLoRA" (2023)
 - **Unified Memory**: Leveraging ROCm's fine-grained unified memory
+- **Memory Tracking**: Comprehensive allocation tracking to prevent system stalls
 
 ### Related Work
 

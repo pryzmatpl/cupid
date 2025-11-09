@@ -39,7 +39,7 @@ ctest --output-on-failure
   - Construction and initialization
   - Appending K/V vectors
   - Multiple token caching
-  - Range retrieval
+  - Range retrieval (zero-copy views)
   - Out-of-bounds handling
   - Cache clearing
   - Capacity limits
@@ -85,7 +85,8 @@ ctest --output-on-failure
   - Expert loading and caching
   - LRU eviction
   - Cache hit/miss
-  - Parallel prefetching
+  - Sequential prefetching (memory-pressure aware)
+  - Memory tracking and limits
   - Shard not found errors
 
 - **ExpertCache** (`test_memory.cpp`)
@@ -108,9 +109,25 @@ ctest --output-on-failure
 ## Test Statistics
 
 - **Total Tests**: 60+
-- **Components Covered**: 11
+- **Components Covered**: 12 (including GPU infrastructure)
 - **Code Paths**: All public APIs and error paths
-- **Edge Cases**: Empty inputs, null pointers, dimension mismatches, capacity limits
+- **Edge Cases**: Empty inputs, null pointers, dimension mismatches, capacity limits, memory limits
+
+## GPU Tests
+
+- **GpuMemoryManager** (`test_gpu_memory.cpp`)
+  - GPU detection
+  - Unified memory allocation
+  - Device memory allocation
+  - Memory pressure reporting
+  - Graceful fallback when GPU unavailable
+
+- **GpuCompute** (`test_gpu_compute.cpp`)
+  - GPU compute initialization
+  - INT4 matmul (CPU fallback)
+  - Matrix multiplication (CPU fallback)
+  - Attention computation (CPU fallback)
+  - Expert FFN (CPU fallback)
 
 ## Adding New Tests
 

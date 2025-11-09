@@ -65,6 +65,8 @@ cmake --build . --config Release
 - Same targets as Rust: 5-10 tokens/sec
 - AVX2 optimizations via `-march=native`
 - TBB parallel algorithms for expert prefetching
+- Memory tracking: 70% RAM hard limit enforced
+- Zero-copy KV cache views (no untracked allocations)
 
 ## Troubleshooting
 
@@ -86,5 +88,11 @@ pip install conan
 rm -rf build
 ./build.sh
 ```
+
+### Memory issues
+- The system enforces a 70% RAM hard limit to prevent system stalls
+- All major allocations are tracked (embeddings, KV cache, layer weights, experts)
+- Runtime memory monitoring detects leaks (warns if actual RSS > tracked by 30%)
+- KV cache uses zero-copy views to avoid untracked allocations
 
 
