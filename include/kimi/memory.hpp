@@ -169,6 +169,9 @@ public:
     /// Get GPU memory manager (if available)
     std::shared_ptr<GpuMemoryManager> get_gpu_memory() const { return gpu_memory_; }
     
+    /// Get GPU shard manager (if available)
+    GpuShardManager* get_gpu_shard_manager() { return gpu_shard_manager_.get(); }
+    
     /// Get current memory usage in bytes
     std::uint64_t get_current_memory_usage() const { return current_memory_usage_.load(); }
     

@@ -154,10 +154,49 @@ if(ROCM_INCLUDE_DIR)
         target_compile_definitions(${PROJECT_NAME} PRIVATE __HIP_PLATFORM_AMD__)
         message(STATUS "Found AMD HIP library: ${AMD_HIP_LIB}")
         
+        # Compile HIP kernels
+        find_program(HIPCC_EXECUTABLE hipcc
+            PATHS
+            /opt/rocm/bin
+            /usr/bin
+            ENV ROCM_PATH
+            PATH_SUFFIXES bin
+        )
+        
+        if(HIPCC_EXECUTABLE)
+            message(STATUS "Found HIP compiler: ${HIPCC_EXECUTABLE}")
+            
+            # Compile GPU kernels
+            set(GPU_KERNEL_SRC src/gpu_kernels.hip)
+            set(GPU_KERNEL_OBJ ${CMAKE_CURRENT_BINARY_DIR}/gpu_kernels.o)
+            
+            add_custom_command(
+                OUTPUT ${GPU_KERNEL_OBJ}
+                COMMAND ${HIPCC_EXECUTABLE} -c ${CMAKE_CURRENT_SOURCE_DIR}/${GPU_KERNEL_SRC}
+                    -o ${GPU_KERNEL_OBJ}
+                    -I${CMAKE_CURRENT_SOURCE_DIR}/include
+                    -I${ROCM_INCLUDE_DIR}
+                    --offload-arch=gfx1100  # RDNA3 (7900XTX)
+                    -O3
+                DEPENDS ${GPU_KERNEL_SRC}
+                COMMENT "Compiling HIP kernels"
+            )
+            
+            add_custom_target(gpu_kernels_target DEPENDS ${GPU_KERNEL_OBJ})
+            add_dependencies(${PROJECT_NAME} gpu_kernels_target)
+            target_sources(${PROJECT_NAME} PRIVATE ${GPU_KERNEL_OBJ})
+        else()
+            message(WARNING "HIP compiler (hipcc) not found. GPU kernels will not be compiled.")
+        endif()
+        
         # Also link to test target
         if(TARGET ${PROJECT_NAME}-test)
             target_link_libraries(${PROJECT_NAME}-test PRIVATE ${AMD_HIP_LIB})
             target_compile_definitions(${PROJECT_NAME}-test PRIVATE __HIP_PLATFORM_AMD__)
+            if(HIPCC_EXECUTABLE AND TARGET gpu_kernels_target)
+                add_dependencies(${PROJECT_NAME}-test gpu_kernels_target)
+                target_sources(${PROJECT_NAME}-test PRIVATE ${GPU_KERNEL_OBJ})
+            endif()
         endif()
     else()
         message(WARNING "ROCm headers found but HIP library not found. GPU support will be disabled.")

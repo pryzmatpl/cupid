@@ -757,8 +757,28 @@ const ExpertWeights* TieredMemory::load_expert(std::size_t expert_id) {
                                 " > limit: " + std::to_string(max_memory_bytes_) + ")");
     }
     
-    // Load from L2 (mmap) - shard may already be mmapped if in buffer
-    auto [mmap_ptr, file_size] = get_shard_mmap(shard_id);
+    // Try to load from GPU shard first if available
+    void* gpu_shard_data = nullptr;
+    std::size_t gpu_shard_size = 0;
+    if (gpu_shard_manager_ && gpu_shard_manager_->is_shard_loaded(shard_id)) {
+        gpu_shard_data = gpu_shard_manager_->get_shard_data(shard_id);
+        gpu_shard_size = gpu_shard_manager_->get_shard_size(shard_id);
+    }
+    
+    // Load from L2 (mmap) or GPU shard
+    void* mmap_ptr = nullptr;
+    std::size_t file_size = 0;
+    if (gpu_shard_data) {
+        // Use GPU shard data (unified memory, accessible from CPU)
+        mmap_ptr = gpu_shard_data;
+        file_size = gpu_shard_size;
+    } else {
+        // Fall back to CPU mmap
+        auto [cpu_mmap_ptr, cpu_file_size] = get_shard_mmap(shard_id);
+        mmap_ptr = cpu_mmap_ptr;
+        file_size = cpu_file_size;
+    }
+    
     ExpertWeights weights = parse_expert_from_mmap(mmap_ptr, file_size, shard_id, expert_in_shard, hidden_size_, intermediate_size_);
     
     // Track memory usage for expert weights (actual data copies)

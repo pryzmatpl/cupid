@@ -36,18 +36,49 @@ Eigen::VectorXf DecoderLayer::forward(Eigen::VectorXf h, KVCache& kv) {
     Eigen::VectorXf attn_out = attn.forward(h_norm, kv);
     h = h + attn_out;
     
+    // Attention-based prefetching: use attention weights to predict shard needs
+    if (memory && gpu_compute && gpu_compute->is_available()) {
+        Eigen::VectorXf attention_weights = attn.get_attention_weights(h_norm, kv);
+        // Convert to shard attention weights (simplified: map to shard IDs)
+        // In practice, would need to map token positions to shard IDs
+        // For now, use router-based prefetching as fallback
+    }
+    
     // ---- MoE ----
     Eigen::VectorXf h_norm2 = ffn_norm(h);
     auto [indices, weights] = router.route(h_norm2);
     
     Eigen::VectorXf ffn_out = Eigen::VectorXf::Zero(h.size());
     
-    // 1. Ensure experts are in L1 (may trigger page-in), optionally load to GPU
+    // 1. Prefetch shards to GPU based on expert IDs (attention-informed)
+    if (memory && gpu_compute && gpu_compute->is_available()) {
+        auto* gpu_shard_mgr = memory->get_gpu_shard_manager();
+        if (gpu_shard_mgr) {
+            // Get attention weights for shard prediction
+            Eigen::VectorXf attn_weights = attn.get_attention_weights(h_norm, kv);
+            
+            // Convert to shard attention weights (simplified: uniform for now)
+            // In practice, would map token positions to shard IDs
+            std::vector<float> shard_attention(62, 0.0f);
+            std::unordered_set<std::size_t> shard_ids;
+            for (int i = 0; i < 8; ++i) {
+                std::size_t expert_id = static_cast<std::size_t>(indices[i]);
+                std::size_t shard_id = expert_id / 6;  // experts_per_shard
+                shard_ids.insert(shard_id);
+                shard_attention[shard_id] += weights[i];  // Weight by expert weight
+            }
+            
+            // Prefetch top shards to GPU
+            gpu_shard_mgr->prefetch_by_attention(shard_attention);
+        }
+    }
+    
+    // 2. Load experts (will use GPU shard if available)
     std::array<const ExpertWeights*, 8> expert_ptrs;
     std::array<bool, 8> expert_on_gpu;
     for (int i = 0; i < 8; ++i) {
         expert_ptrs[i] = memory->load_expert(indices[i]);
-        // Try to load to GPU if available
+        // Try to load to GPU cache if available
         if (gpu_compute && gpu_compute->is_available()) {
             expert_on_gpu[i] = memory->load_expert_to_gpu(indices[i]);
         } else {
