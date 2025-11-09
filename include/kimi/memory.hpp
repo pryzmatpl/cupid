@@ -16,6 +16,7 @@
 #include "quantization.hpp"
 #include "safetensors.hpp"
 #include "gpu_memory.hpp"
+#include "gpu_shard_manager.hpp"
 
 namespace kimi {
 
@@ -233,6 +234,9 @@ private:
     
     // GPU memory manager (optional)
     std::shared_ptr<GpuMemoryManager> gpu_memory_;
+    
+    // GPU shard manager (manages max 2 shards in GPU VRAM)
+    std::unique_ptr<GpuShardManager> gpu_shard_manager_;
     
     // GPU cache for expert weights (L0 tier)
     std::unordered_map<std::size_t, std::unique_ptr<ExpertWeights>> gpu_cache_;

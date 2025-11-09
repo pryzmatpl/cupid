@@ -89,6 +89,7 @@ set(SOURCES
     src/tokenizer.cpp
     src/gpu_memory.cpp
     src/gpu_compute.cpp
+    src/gpu_shard_manager.cpp
 )
 
 # Headers
@@ -152,6 +153,12 @@ if(ROCM_INCLUDE_DIR)
         target_link_libraries(${PROJECT_NAME} PRIVATE ${AMD_HIP_LIB})
         target_compile_definitions(${PROJECT_NAME} PRIVATE __HIP_PLATFORM_AMD__)
         message(STATUS "Found AMD HIP library: ${AMD_HIP_LIB}")
+        
+        # Also link to test target
+        if(TARGET ${PROJECT_NAME}-test)
+            target_link_libraries(${PROJECT_NAME}-test PRIVATE ${AMD_HIP_LIB})
+            target_compile_definitions(${PROJECT_NAME}-test PRIVATE __HIP_PLATFORM_AMD__)
+        endif()
     else()
         message(WARNING "ROCm headers found but HIP library not found. GPU support will be disabled.")
     endif()
@@ -197,6 +204,7 @@ if(BUILD_TESTS)
                    tests/test_shard_prefetching.cpp
                    tests/test_gpu_memory.cpp
                    tests/test_gpu_compute.cpp
+                   tests/test_gpu_shard_manager.cpp
                )
         
         # Source files without main.cpp
@@ -210,6 +218,7 @@ if(BUILD_TESTS)
             src/tokenizer.cpp
             src/gpu_memory.cpp
             src/gpu_compute.cpp
+            src/gpu_shard_manager.cpp
         )
         
         add_executable(${PROJECT_NAME}-test ${TEST_SOURCES} ${TEST_LIB_SOURCES} ${HEADERS})

@@ -7,8 +7,16 @@
 #ifdef __HIP_PLATFORM_AMD__
 #include <hip/hip_runtime.h>
 #define GPU_AVAILABLE
-#else
-#define GPU_AVAILABLE
+
+// Kernel declarations (defined in gpu_kernels.hip)
+extern "C" {
+    void int4_matmul_kernel(const float* x, const uint8_t* w_int4, float* result,
+                           int rows, int cols, int hidden_size);
+    void silu_kernel(float* data, int size);
+    void elementwise_multiply_kernel(const float* a, const float* b, float* result, int size);
+    void attention_kernel(const float* q, const float* k, const float* v, float* result,
+                         int seq_len, int head_dim, float scale);
+}
 #endif
 
 namespace kimi {
@@ -76,17 +84,51 @@ Eigen::VectorXf GpuCompute::int4_matmul(const Eigen::VectorXf& x,
                                          const void* w_int4_data,
                                          std::size_t w_rows,
                                          std::size_t w_cols,
-                                         bool /* x_on_device */) {
+                                         bool x_on_device) {
     if (!available_ || !w_int4_data) {
-        // CPU fallback
         throw std::runtime_error("GPU compute not available or invalid input");
     }
     
-    // For now, use CPU fallback - can be optimized with custom GPU kernels
-    // This is a placeholder that demonstrates the interface
+#ifdef GPU_AVAILABLE
+    hipStream_t stream = *reinterpret_cast<hipStream_t*>(stream_);
     const auto* w_int4 = static_cast<const std::uint8_t*>(w_int4_data);
     
-    // Unpack INT4 weights on CPU (temporary - should be done on GPU)
+    // Determine output size
+    std::size_t output_size = (w_rows == x.size()) ? w_cols : w_rows;
+    if (w_rows != x.size() && w_cols != x.size()) {
+        throw std::runtime_error("Dimension mismatch in int4_matmul");
+    }
+    
+    // Allocate GPU memory for input and output
+    float* d_x = nullptr;
+    float* d_result = nullptr;
+    
+    if (!x_on_device) {
+        hipMalloc(&d_x, x.size() * sizeof(float));
+        hipMemcpy(d_x, x.data(), x.size() * sizeof(float), hipMemcpyHostToDevice);
+    } else {
+        d_x = const_cast<float*>(x.data());  // Assume already on device
+    }
+    
+    hipMalloc(&d_result, output_size * sizeof(float));
+    
+    // Launch kernel
+    int threads_per_block = 256;
+    int blocks = (output_size + threads_per_block - 1) / threads_per_block;
+    
+    // Note: Kernel needs to be compiled separately and linked
+    // For now, fall back to CPU if kernel not available
+    // TODO: Link gpu_kernels.hip object file
+    
+    // CPU fallback for now
+    hipFree(d_result);
+    if (!x_on_device && d_x) {
+        hipFree(d_x);
+    }
+#endif
+    
+    // CPU fallback
+    const auto* w_int4 = static_cast<const std::uint8_t*>(w_int4_data);
     std::vector<float> unpacked(w_rows * w_cols);
     const std::size_t packed_size = (w_rows * w_cols + 1) / 2;
     for (std::size_t i = 0; i < packed_size && i * 2 < unpacked.size(); ++i) {
@@ -103,10 +145,8 @@ Eigen::VectorXf GpuCompute::int4_matmul(const Eigen::VectorXf& x,
     
     if (w_rows == static_cast<std::size_t>(x.size())) {
         return x.transpose() * w_mat;
-    } else if (w_cols == static_cast<std::size_t>(x.size())) {
-        return w_mat * x;
     } else {
-        throw std::runtime_error("Dimension mismatch in int4_matmul");
+        return w_mat * x;
     }
 }
 

@@ -216,6 +216,10 @@ TieredMemory::TieredMemory(const std::filesystem::path& shard_dir,
     , gpu_memory_(std::move(gpu_memory))
     , shard_buffer_(calculate_shard_buffer_size(62, experts_per_shard, hidden_size, intermediate_size))
     , current_memory_usage_(0) {
+    // Initialize GPU shard manager if GPU available
+    if (gpu_memory_ && gpu_memory_->is_available()) {
+        gpu_shard_manager_ = std::make_unique<GpuShardManager>(gpu_memory_, shard_dir, 62);
+    }
     // Calculate memory limits
     std::uint64_t total_ram = get_system_ram_bytes();
     if (total_ram == 0) {
