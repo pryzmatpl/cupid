@@ -94,7 +94,6 @@ Eigen::VectorXf GpuCompute::int4_matmul(const Eigen::VectorXf& x,
     
     // Determine output size
     std::size_t x_size = static_cast<std::size_t>(x.size());
-    std::size_t output_size = (w_rows == x_size) ? w_cols : w_rows;
     if (w_rows != x_size && w_cols != x_size) {
         throw std::runtime_error("Dimension mismatch in int4_matmul");
     }
