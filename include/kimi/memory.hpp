@@ -168,6 +168,15 @@ public:
     /// Get GPU memory manager (if available)
     std::shared_ptr<GpuMemoryManager> get_gpu_memory() const { return gpu_memory_; }
     
+    /// Get current memory usage in bytes
+    std::uint64_t get_current_memory_usage() const { return current_memory_usage_.load(); }
+    
+    /// Get maximum allowed memory in bytes
+    std::uint64_t get_max_memory() const { return max_memory_bytes_; }
+    
+    /// Evict old mmaps if over limit
+    void evict_old_mmaps();
+    
     /// Prefetch next N experts in parallel using TBB
     void prefetch_experts(const std::vector<std::size_t>& expert_ids);
     
@@ -227,11 +236,20 @@ private:
     ShardBuffer shard_buffer_;
     ShardPrefetchMetrics metrics_;
     
+    // Memory usage tracking
+    std::atomic<std::uint64_t> current_memory_usage_{0};
+    std::uint64_t max_memory_bytes_;
+    std::size_t max_mmap_shards_;
+    
     // Use a type-erased deleter for platform-specific cleanup
+    // Stores size for proper unmapping
     struct MmapDeleter {
+        std::size_t size_;
+        explicit MmapDeleter(std::size_t size = 0) : size_(size) {}
         void operator()(void* ptr) const;
     };
     std::unordered_map<std::size_t, std::pair<std::unique_ptr<void, MmapDeleter>, std::size_t>> l2_mmaps_;  // mmap_ptr, file_size
+    std::list<std::size_t> mmap_lru_order_;  // LRU order for mmap eviction
     
     /// Load shard mmap (lazy, thread-safe), returns (ptr, file_size)
     std::pair<void*, std::size_t> get_shard_mmap(std::size_t shard_id);

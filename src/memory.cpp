@@ -119,10 +119,8 @@ void TieredMemory::MmapDeleter::operator()(void* ptr) const {
 #ifdef _WIN32
     UnmapViewOfFile(ptr);
 #else
-    // Get size from somewhere - for now, just unmap
-    // In production, would store size with the pointer
-    // This is a simplified version
-    munmap(ptr, 0);  // Size should be tracked separately
+    // Properly unmap with the stored size
+    munmap(ptr, size_);
 #endif
 }
 
@@ -215,7 +213,26 @@ TieredMemory::TieredMemory(const std::filesystem::path& shard_dir,
     , hidden_size_(hidden_size)
     , intermediate_size_(intermediate_size)
     , gpu_memory_(std::move(gpu_memory))
-    , shard_buffer_(calculate_shard_buffer_size(62, experts_per_shard, hidden_size, intermediate_size)) {
+    , shard_buffer_(calculate_shard_buffer_size(62, experts_per_shard, hidden_size, intermediate_size))
+    , current_memory_usage_(0) {
+    // Calculate memory limits
+    std::uint64_t total_ram = get_system_ram_bytes();
+    if (total_ram == 0) {
+        // Fallback: assume 32GB if detection fails
+        total_ram = 32ULL * 1024 * 1024 * 1024;
+    }
+    
+    // Use 70% of RAM as hard limit (more conservative than 73% for buffer calculation)
+    max_memory_bytes_ = static_cast<std::uint64_t>(total_ram * 0.70);
+    
+    // Calculate max mmap shards based on shard size
+    std::uint64_t shard_size = calculate_shard_size_bytes(experts_per_shard, hidden_size, intermediate_size);
+    if (shard_size > 0) {
+        // Allow mmap for shard buffer size + 2 extra for safety
+        max_mmap_shards_ = shard_buffer_.max_size() + 2;
+    } else {
+        max_mmap_shards_ = shard_buffer_.max_size() + 2;
+    }
 }
 
 std::pair<void*, std::size_t> TieredMemory::get_shard_mmap(std::size_t shard_id) {
@@ -223,7 +240,23 @@ std::pair<void*, std::size_t> TieredMemory::get_shard_mmap(std::size_t shard_id)
     
     auto it = l2_mmaps_.find(shard_id);
     if (it != l2_mmaps_.end()) {
+        // Update LRU
+        mmap_lru_order_.remove(shard_id);
+        mmap_lru_order_.push_back(shard_id);
         return {it->second.first.get(), it->second.second};
+    }
+    
+    // Check if we're over mmap limit - evict old ones
+    while (l2_mmaps_.size() >= max_mmap_shards_ && !mmap_lru_order_.empty()) {
+        std::size_t oldest_shard = mmap_lru_order_.front();
+        mmap_lru_order_.pop_front();
+        auto old_it = l2_mmaps_.find(oldest_shard);
+        if (old_it != l2_mmaps_.end()) {
+            // Unmap will happen automatically via unique_ptr deleter
+            std::uint64_t freed_size = old_it->second.second;
+            l2_mmaps_.erase(old_it);
+            current_memory_usage_ -= freed_size;
+        }
     }
     
     // Lazy load shard
@@ -269,8 +302,10 @@ std::pair<void*, std::size_t> TieredMemory::get_shard_mmap(std::size_t shard_id)
         throw std::runtime_error("Failed to map view of file");
     }
     
-    // Store with MmapDeleter
-    l2_mmaps_[shard_id] = {std::unique_ptr<void, MmapDeleter>(mmap_ptr, MmapDeleter{}), file_size};
+    // Store with MmapDeleter (with size for proper cleanup)
+    l2_mmaps_[shard_id] = {std::unique_ptr<void, MmapDeleter>(mmap_ptr, MmapDeleter(file_size)), file_size};
+    mmap_lru_order_.push_back(shard_id);
+    current_memory_usage_ += file_size;
 #else
     int fd = open(shard_path.c_str(), O_RDONLY);
     if (fd < 0) {
@@ -285,11 +320,29 @@ std::pair<void*, std::size_t> TieredMemory::get_shard_mmap(std::size_t shard_id)
         throw std::runtime_error("Failed to mmap shard file");
     }
     
-    // Store with MmapDeleter and file size
-    l2_mmaps_[shard_id] = {std::unique_ptr<void, MmapDeleter>(mmap_ptr, MmapDeleter{}), file_size};
+    // Store with MmapDeleter (with size for proper cleanup) and file size
+    l2_mmaps_[shard_id] = {std::unique_ptr<void, MmapDeleter>(mmap_ptr, MmapDeleter(file_size)), file_size};
+    mmap_lru_order_.push_back(shard_id);
+    current_memory_usage_ += file_size;
 #endif
     
     return {mmap_ptr, file_size};
+}
+
+void TieredMemory::evict_old_mmaps() {
+    std::unique_lock<std::shared_mutex> lock(mmap_mutex_);
+    
+    // Evict until we're under limit
+    while (l2_mmaps_.size() > max_mmap_shards_ && !mmap_lru_order_.empty()) {
+        std::size_t oldest_shard = mmap_lru_order_.front();
+        mmap_lru_order_.pop_front();
+        auto it = l2_mmaps_.find(oldest_shard);
+        if (it != l2_mmaps_.end()) {
+            std::uint64_t freed_size = it->second.second;
+            l2_mmaps_.erase(it);
+            current_memory_usage_ -= freed_size;
+        }
+    }
 }
 
 std::unordered_map<std::size_t, TieredMemory::ExpertKeyMapping> 
@@ -589,6 +642,19 @@ const ExpertWeights* TieredMemory::load_expert(std::size_t expert_id) {
         metrics_.nvme_reads++;  // Will need to read from NVMe
     }
     
+    // Check memory pressure and evict early if needed
+    std::uint64_t current_usage = current_memory_usage_.load();
+    if (current_usage > max_memory_bytes_ * 0.9) {
+        // Aggressive eviction when over 90% of limit
+        evict_old_mmaps();
+        // Also evict from L1 cache more aggressively
+        while (l1_cache_.size() > max_cache_size_ / 2 && !lru_order_.empty()) {
+            std::size_t lru_id = lru_order_.front();
+            lru_order_.pop_front();
+            l1_cache_.erase(lru_id);
+        }
+    }
+    
     // Evict LRU if cache is full
     if (l1_cache_.size() >= max_cache_size_) {
         if (!lru_order_.empty()) {
@@ -624,6 +690,19 @@ bool TieredMemory::load_expert_to_gpu(std::size_t expert_id) {
         }
     }
     
+    // Limit GPU cache size (similar to L1 cache)
+    const std::size_t max_gpu_cache_size = max_cache_size_;  // Use same limit as L1
+    {
+        std::unique_lock<std::shared_mutex> lock(gpu_cache_mutex_);
+        if (gpu_cache_.size() >= max_gpu_cache_size) {
+            // Evict oldest GPU cache entry (simple FIFO for now)
+            if (!gpu_cache_.empty()) {
+                auto first = gpu_cache_.begin();
+                gpu_cache_.erase(first);
+            }
+        }
+    }
+    
     // Load expert to L1 first (if not already there)
     const ExpertWeights* cpu_weights = load_expert(expert_id);
     if (!cpu_weights) {
@@ -633,6 +712,11 @@ bool TieredMemory::load_expert_to_gpu(std::size_t expert_id) {
     // Check memory pressure - only load if GPU has space
     if (gpu_memory_->get_memory_pressure() > 0.8) {
         return false;  // GPU memory pressure too high
+    }
+    
+    // Check CPU memory pressure too
+    if (current_memory_usage_.load() > max_memory_bytes_ * 0.85) {
+        return false;  // CPU memory pressure too high
     }
     
     // Copy weights to GPU unified memory
@@ -677,18 +761,41 @@ bool TieredMemory::load_expert_to_gpu(std::size_t expert_id) {
 }
 
 void TieredMemory::prefetch_experts(const std::vector<std::size_t>& expert_ids) {
-    // Parallel prefetch using TBB
+    // Limit prefetching to respect memory constraints
+    std::size_t max_prefetch = std::min(expert_ids.size(), max_cache_size_ / 4);  // Prefetch at most 1/4 of cache
+    if (max_prefetch == 0) {
+        max_prefetch = 1;  // At least 1
+    }
+    
+    // Check memory pressure before prefetching
+    if (current_memory_usage_.load() > max_memory_bytes_ * 0.8) {
+        // Skip prefetching if memory pressure is high
+        return;
+    }
+    
+    // Parallel prefetch using TBB, but limited
+    std::vector<std::size_t> limited_ids(expert_ids.begin(), expert_ids.begin() + std::min(max_prefetch, expert_ids.size()));
     tbb::parallel_for(
-        tbb::blocked_range<std::size_t>(0, expert_ids.size()),
-        [this, &expert_ids](const tbb::blocked_range<std::size_t>& range) {
+        tbb::blocked_range<std::size_t>(0, limited_ids.size()),
+        [this, &limited_ids](const tbb::blocked_range<std::size_t>& range) {
             for (std::size_t i = range.begin(); i < range.end(); ++i) {
-                load_expert(expert_ids[i]);
+                // Check memory pressure during prefetch
+                if (current_memory_usage_.load() > max_memory_bytes_ * 0.85) {
+                    break;  // Stop if memory pressure increases
+                }
+                load_expert(limited_ids[i]);
             }
         }
     );
 }
 
 void TieredMemory::prefetch_shards(const std::vector<std::size_t>& expert_ids) {
+    // Check memory pressure before prefetching
+    if (current_memory_usage_.load() > max_memory_bytes_ * 0.8) {
+        // Skip prefetching if memory pressure is high
+        return;
+    }
+    
     // Compute shard IDs from expert IDs
     std::unordered_set<std::size_t> shard_set;
     for (std::size_t expert_id : expert_ids) {
@@ -696,23 +803,24 @@ void TieredMemory::prefetch_shards(const std::vector<std::size_t>& expert_ids) {
         shard_set.insert(shard_id);
     }
     
-    // Convert to vector and limit to top-16 shards
+    // Convert to vector and limit to shard buffer size
     std::vector<std::size_t> shard_ids(shard_set.begin(), shard_set.end());
-    if (shard_ids.size() > 16) {
-        shard_ids.resize(16);
+    std::size_t max_shards = shard_buffer_.max_size();
+    if (shard_ids.size() > max_shards) {
+        shard_ids.resize(max_shards);
     }
     
     metrics_.prefetch_requests += shard_ids.size();
     
-    // Load shards into buffer in parallel
-    tbb::parallel_for(
-        tbb::blocked_range<std::size_t>(0, shard_ids.size()),
-        [this, &shard_ids](const tbb::blocked_range<std::size_t>& range) {
-            for (std::size_t i = range.begin(); i < range.end(); ++i) {
-                load_shard_into_buffer(shard_ids[i]);
-            }
+    // Load shards into buffer sequentially to avoid memory spikes
+    // (parallel loading can cause too many mmaps at once)
+    for (std::size_t shard_id : shard_ids) {
+        // Check memory pressure during prefetch
+        if (current_memory_usage_.load() > max_memory_bytes_ * 0.85) {
+            break;  // Stop if memory pressure increases
         }
-    );
+        load_shard_into_buffer(shard_id);
+    }
 }
 
 void TieredMemory::load_shard_into_buffer(std::size_t shard_id) {
