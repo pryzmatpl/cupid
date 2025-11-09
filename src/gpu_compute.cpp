@@ -101,7 +101,7 @@ Eigen::VectorXf GpuCompute::int4_matmul(const Eigen::VectorXf& x,
     }
     
 #ifdef GPU_AVAILABLE
-    hipStream_t stream = *reinterpret_cast<hipStream_t*>(stream_);
+    // hipStream_t stream = *reinterpret_cast<hipStream_t*>(stream_);  // Will be used when kernels are compiled
     
     // Allocate GPU memory
     float* d_x = nullptr;
@@ -109,7 +109,7 @@ Eigen::VectorXf GpuCompute::int4_matmul(const Eigen::VectorXf& x,
     uint8_t* d_w_int4 = nullptr;
     
     hipError_t err;
-    bool gpu_success = false;
+    // bool gpu_success = false;  // Will be used when kernels are compiled
     
     // Copy input to GPU if not already there
     if (!x_on_device) {
@@ -119,7 +119,7 @@ Eigen::VectorXf GpuCompute::int4_matmul(const Eigen::VectorXf& x,
         } else {
             err = hipMemcpy(d_x, x.data(), x_size * sizeof(float), hipMemcpyHostToDevice);
             if (err != hipSuccess) {
-                hipFree(d_x);
+                err = hipFree(d_x); (void)err;
                 d_x = nullptr;
             }
         }
@@ -137,14 +137,12 @@ Eigen::VectorXf GpuCompute::int4_matmul(const Eigen::VectorXf& x,
             if (err == hipSuccess) {
                 err = hipMemcpy(d_w_int4, w_int4, packed_size, hipMemcpyHostToDevice);
                 if (err == hipSuccess) {
-                    // Launch kernel
-                    int threads_per_block = 256;
-                    int blocks = (output_size + threads_per_block - 1) / threads_per_block;
-                    int hidden_size = static_cast<int>(x_size);
-                    
-                    // Kernel launch - will use CPU fallback until kernels are compiled and linked
+                    // Launch kernel - will use CPU fallback until kernels are compiled and linked
                     // TODO: Once HIP kernels are compiled, use hipLaunchKernelGGL or hipModuleLaunchKernel
-                    // For now, fall through to CPU path
+                    // int threads_per_block = 256;
+                    // int blocks = (output_size + threads_per_block - 1) / threads_per_block;
+                    // int hidden_size = static_cast<int>(x_size);
+                    // hipLaunchKernelGGL(kimi::gpu::int4_matmul_kernel, ...);
                     err = hipErrorNotReady;  // Force fallback
                     
                     // Copy result back
@@ -152,11 +150,11 @@ Eigen::VectorXf GpuCompute::int4_matmul(const Eigen::VectorXf& x,
                     err = hipMemcpy(result.data(), d_result, output_size * sizeof(float), hipMemcpyDeviceToHost);
                     
                     if (err == hipSuccess) {
-                        gpu_success = true;
+                        // GPU kernel succeeded (when kernels are compiled)
                         // Cleanup
-                        hipFree(d_w_int4);
-                        hipFree(d_result);
-                        if (!x_on_device) hipFree(d_x);
+                        err = hipFree(d_w_int4); (void)err;
+                        err = hipFree(d_result); (void)err;
+                        if (!x_on_device) { err = hipFree(d_x); (void)err; }
                         return result;
                     }
                 }
@@ -247,15 +245,17 @@ Eigen::VectorXf GpuCompute::expert_ffn(const Eigen::VectorXf& x,
     float* d_gate = nullptr;
     hipError_t err = hipMalloc(&d_gate, gate.size() * sizeof(float));
     if (err == hipSuccess) {
-        hipMemcpy(d_gate, gate.data(), gate.size() * sizeof(float), hipMemcpyHostToDevice);
+        err = hipMemcpy(d_gate, gate.data(), gate.size() * sizeof(float), hipMemcpyHostToDevice);
+        (void)err;
         
-        int threads = 256;
-        int blocks = (gate.size() + threads - 1) / threads;
+        // int threads = 256;  // Will be used when kernels are compiled
+        // int blocks = (gate.size() + threads - 1) / threads;
         // Kernel launch - will use CPU fallback until kernels are compiled
         // TODO: Once HIP kernels are compiled, use hipLaunchKernelGGL
         err = hipErrorNotReady;  // Force fallback
         
-        hipMemcpy(gate.data(), d_gate, gate.size() * sizeof(float), hipMemcpyDeviceToHost);
+        err = hipMemcpy(gate.data(), d_gate, gate.size() * sizeof(float), hipMemcpyDeviceToHost);
+        (void)err;
         err = hipFree(d_gate); (void)err;
     }
     
@@ -271,8 +271,10 @@ Eigen::VectorXf GpuCompute::expert_ffn(const Eigen::VectorXf& x,
         if (err == hipSuccess) {
             err = hipMalloc(&d_act, act_size * sizeof(float));
             if (err == hipSuccess) {
-                hipMemcpy(d_gate2, gate.data(), act_size * sizeof(float), hipMemcpyHostToDevice);
-                hipMemcpy(d_up, up.data(), act_size * sizeof(float), hipMemcpyHostToDevice);
+                err = hipMemcpy(d_gate2, gate.data(), act_size * sizeof(float), hipMemcpyHostToDevice);
+                (void)err;
+                err = hipMemcpy(d_up, up.data(), act_size * sizeof(float), hipMemcpyHostToDevice);
+                (void)err;
                 
                 // int threads = 256;  // Will be used when kernels are compiled
                 // int blocks = (act_size + threads - 1) / threads;
@@ -281,7 +283,8 @@ Eigen::VectorXf GpuCompute::expert_ffn(const Eigen::VectorXf& x,
                 err = hipErrorNotReady;  // Force fallback
                 
                 Eigen::VectorXf act(act_size);
-                hipMemcpy(act.data(), d_act, act_size * sizeof(float), hipMemcpyDeviceToHost);
+                err = hipMemcpy(act.data(), d_act, act_size * sizeof(float), hipMemcpyDeviceToHost);
+                (void)err;
                 err = hipFree(d_act); (void)err;
                 err = hipFree(d_up); (void)err;
                 err = hipFree(d_gate2); (void)err;
