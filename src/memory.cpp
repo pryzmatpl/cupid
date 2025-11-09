@@ -472,7 +472,7 @@ ExpertWeights TieredMemory::parse_expert_from_mmap(void* mmap_ptr, std::size_t f
     // Helper to create Int4Weight from safetensors entry
     // Now uses actual dimensions from the file
     auto create_weight = [&](const std::string& key, std::size_t file_rows, std::size_t file_cols, 
-                            std::size_t expected_rows, std::size_t expected_cols, const std::string& weight_name) -> std::unique_ptr<Int4Weight> {
+                            std::size_t expected_rows, std::size_t expected_cols, const std::string& /*weight_name*/) -> std::unique_ptr<Int4Weight> {
         if (key.empty() || entries.find(key) == entries.end()) {
             // Key not found - use expected dimensions
             return std::make_unique<Int4Weight>(expected_rows, expected_cols);
@@ -497,17 +497,15 @@ ExpertWeights TieredMemory::parse_expert_from_mmap(void* mmap_ptr, std::size_t f
         // For down: input is [intermediate=2048], so rows or cols should be 2048
         
         // Determine if dimensions need to be swapped based on expected input size
-        bool needs_transpose = false;
+        // PyTorch stores weights as [out_features, in_features], but we need [in_features, out_features]
         if (rows == expected_cols && cols == expected_rows) {
             // Already transposed - swap
             std::swap(rows, cols);
-            needs_transpose = true;
         } else if (rows != expected_rows && cols == expected_rows) {
             // Cols match input - might need transpose, but check if rows match output
             if (rows == expected_cols) {
                 // Perfect transpose case
                 std::swap(rows, cols);
-                needs_transpose = true;
             }
         }
         

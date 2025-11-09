@@ -177,6 +177,23 @@ public:
     
     /// Reset metrics
     void reset_metrics() { metrics_.reset(); }
+    
+    /// Expert key mapping structure
+    struct ExpertKeyMapping {
+        std::string gate_key;
+        std::string up_key;
+        std::string down_key;
+        std::size_t gate_rows = 0;
+        std::size_t gate_cols = 0;
+        std::size_t up_rows = 0;
+        std::size_t up_cols = 0;
+        std::size_t down_rows = 0;
+        std::size_t down_cols = 0;
+    };
+    
+    /// Analyze safetensors file structure and build expert key mapping (public for testing)
+    /// Returns map: expert_index -> {gate_key, up_key, down_key}
+    std::unordered_map<std::size_t, ExpertKeyMapping> analyze_shard_structure(std::size_t shard_id);
 
 private:
     std::unordered_map<std::size_t, std::unique_ptr<ExpertWeights>> l1_cache_;
@@ -209,21 +226,6 @@ private:
     
     /// Load shard into buffer (internal helper)
     void load_shard_into_buffer(std::size_t shard_id);
-    
-    /// Analyze safetensors file structure and build expert key mapping
-    /// Returns map: expert_index -> {gate_key, up_key, down_key}
-    struct ExpertKeyMapping {
-        std::string gate_key;
-        std::string up_key;
-        std::string down_key;
-        std::size_t gate_rows = 0;
-        std::size_t gate_cols = 0;
-        std::size_t up_rows = 0;
-        std::size_t up_cols = 0;
-        std::size_t down_rows = 0;
-        std::size_t down_cols = 0;
-    };
-    std::unordered_map<std::size_t, ExpertKeyMapping> analyze_shard_structure(std::size_t shard_id);
     
     /// Cache for expert key mappings per shard
     mutable std::unordered_map<std::size_t, std::unordered_map<std::size_t, ExpertKeyMapping>> shard_key_cache_;
