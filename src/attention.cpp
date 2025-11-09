@@ -57,6 +57,31 @@ Eigen::VectorXf MlaAttention::compute_attention(const Eigen::VectorXf& q,
     return out;
 }
 
+Eigen::VectorXf MlaAttention::get_attention_weights(const Eigen::VectorXf& q, KVCache& kv) const {
+    // Get cached K
+    std::size_t cache_size = kv.size();
+    if (cache_size == 0) {
+        return Eigen::VectorXf::Zero(0);
+    }
+    
+    auto [k_cache, v_cache] = kv.get_range(0, cache_size);
+    
+    // Compute attention scores: q @ k_cache^T / sqrt(head_dim)
+    double scale = 1.0 / std::sqrt(static_cast<double>(head_dim_));
+    Eigen::VectorXf scores = (*k_cache) * q;
+    scores *= static_cast<float>(scale);
+    
+    // Apply softmax
+    float max_score = scores.maxCoeff();
+    scores = (scores.array() - max_score).exp();
+    float sum = scores.sum();
+    if (sum > 0.0f) {
+        scores /= sum;
+    }
+    
+    return scores;
+}
+
 Eigen::VectorXf MlaAttention::forward(const Eigen::VectorXf& x, KVCache& kv) const {
     // 1. Project Q, K, V
     Eigen::VectorXf q = wq_ * x;

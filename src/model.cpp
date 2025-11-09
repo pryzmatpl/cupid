@@ -62,13 +62,14 @@ Eigen::VectorXf DecoderLayer::forward(Eigen::VectorXf h, KVCache& kv) {
     // 3. Add residual
     h = h + ffn_out;
     
-    // Prefetch next possible experts (speculative top-16)
-    std::vector<std::size_t> next_experts;
-    next_experts.reserve(16);
-    for (int i = 0; i < 8; ++i) {
-        next_experts.push_back(indices[i]);
+    // Router-based prefetching: get top-16 experts and prefetch their shards
+    std::vector<int> top_experts = router.get_top_experts(h_norm2, 16);
+    std::vector<std::size_t> expert_ids_for_prefetch;
+    expert_ids_for_prefetch.reserve(16);
+    for (int expert_id : top_experts) {
+        expert_ids_for_prefetch.push_back(static_cast<std::size_t>(expert_id));
     }
-    memory->prefetch_experts(next_experts);
+    memory->prefetch_shards(expert_ids_for_prefetch);
     
     return h;
 }

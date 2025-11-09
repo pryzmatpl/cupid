@@ -157,6 +157,7 @@ if(BUILD_TESTS)
                    tests/test_memory.cpp
                    tests/test_model.cpp
                    tests/test_expert_weights.cpp
+                   tests/test_shard_prefetching.cpp
                )
         
         # Source files without main.cpp

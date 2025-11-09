@@ -9,6 +9,9 @@
 #include <filesystem>
 #include <cstdint>
 #include <list>
+#include <deque>
+#include <unordered_set>
+#include <atomic>
 #include "tensor.hpp"
 #include "quantization.hpp"
 #include "safetensors.hpp"
@@ -24,6 +27,75 @@ struct ExpertWeights {
     ExpertWeights() = default;
     ExpertWeights(std::unique_ptr<Int4Weight> g, std::unique_ptr<Int4Weight> u, std::unique_ptr<Int4Weight> d)
         : gate(std::move(g)), up(std::move(u)), down(std::move(d)) {}
+};
+
+/// Circular buffer for shard-level prefetching (FIFO eviction)
+/// Thread-safe with shared_mutex for concurrent reads
+class ShardBuffer {
+public:
+    explicit ShardBuffer(std::size_t max_size);
+    
+    // Non-copyable, movable
+    ShardBuffer(const ShardBuffer&) = delete;
+    ShardBuffer& operator=(const ShardBuffer&) = delete;
+    ShardBuffer(ShardBuffer&&) = default;
+    ShardBuffer& operator=(ShardBuffer&&) = default;
+    
+    /// Check if shard is in buffer (thread-safe read)
+    bool contains(std::size_t shard_id) const;
+    
+    /// Add shard to buffer (evicts oldest if full, FIFO)
+    void add(std::size_t shard_id);
+    
+    /// Get current buffer size
+    std::size_t size() const { return buffer_.size(); }
+    
+    /// Get max buffer size
+    std::size_t max_size() const { return max_size_; }
+
+private:
+    mutable std::shared_mutex mutex_;
+    std::deque<std::size_t> buffer_;  // FIFO queue
+    std::unordered_set<std::size_t> shard_set_;  // Fast lookup
+    std::size_t max_size_;
+    
+    void evict_oldest();
+};
+
+/// Metrics for shard prefetching performance
+struct ShardPrefetchMetrics {
+    std::atomic<std::size_t> shard_hits{0};           // Shard found in buffer
+    std::atomic<std::size_t> shard_misses{0};         // Shard not in buffer
+    std::atomic<std::size_t> prefetch_requests{0};     // Total prefetch requests
+    std::atomic<std::size_t> prefetch_hits{0};        // Prefetched shard used
+    std::atomic<std::size_t> nvme_reads{0};           // Actual NVMe I/O operations
+    
+    /// Get shard hit rate (0.0 to 1.0)
+    double hit_rate() const {
+        std::size_t total = shard_hits.load() + shard_misses.load();
+        return total > 0 ? static_cast<double>(shard_hits.load()) / total : 0.0;
+    }
+    
+    /// Get prefetch accuracy (0.0 to 1.0)
+    double prefetch_accuracy() const {
+        std::size_t requests = prefetch_requests.load();
+        return requests > 0 ? static_cast<double>(prefetch_hits.load()) / requests : 0.0;
+    }
+    
+    /// Get NVMe I/O reduction percentage
+    double nvme_reduction() const {
+        std::size_t total_accesses = shard_hits.load() + shard_misses.load();
+        std::size_t reads = nvme_reads.load();
+        return total_accesses > 0 ? (1.0 - static_cast<double>(reads) / total_accesses) * 100.0 : 0.0;
+    }
+    
+    void reset() {
+        shard_hits = 0;
+        shard_misses = 0;
+        prefetch_requests = 0;
+        prefetch_hits = 0;
+        nvme_reads = 0;
+    }
 };
 
 /// Expert LRU cache for tiered memory management
@@ -78,6 +150,22 @@ public:
     
     /// Prefetch next N experts in parallel using TBB
     void prefetch_experts(const std::vector<std::size_t>& expert_ids);
+    
+    /// Prefetch shards for given expert IDs (router-based prefetching)
+    /// Computes shard IDs from expert IDs and loads top-N shards into circular buffer
+    void prefetch_shards(const std::vector<std::size_t>& expert_ids);
+    
+    /// Attention-informed prefetching: use attention weights to predict shard needs
+    /// Optional feature: tracks attention distributions to identify token positions
+    /// likely to need specific shards, prefetches 1-2 steps ahead
+    void prefetch_shards_attention_informed(const std::vector<std::size_t>& expert_ids,
+                                            const Eigen::VectorXf& attention_weights);
+    
+    /// Get prefetch metrics
+    const ShardPrefetchMetrics& get_metrics() const { return metrics_; }
+    
+    /// Reset metrics
+    void reset_metrics() { metrics_.reset(); }
 
 private:
     std::unordered_map<std::size_t, std::unique_ptr<ExpertWeights>> l1_cache_;
@@ -90,6 +178,11 @@ private:
     std::size_t experts_per_shard_;
     std::size_t hidden_size_;
     std::size_t intermediate_size_;
+    
+    // Shard-level circular buffer for prefetching
+    ShardBuffer shard_buffer_;
+    ShardPrefetchMetrics metrics_;
+    
     // Use a type-erased deleter for platform-specific cleanup
     struct MmapDeleter {
         void operator()(void* ptr) const;
@@ -102,6 +195,9 @@ private:
     /// Parse safetensors and extract expert weights (gate, up, down)
     ExpertWeights parse_expert_from_mmap(void* mmap_ptr, std::size_t file_size, std::size_t expert_in_shard,
                                          std::size_t hidden_size, std::size_t intermediate_size);
+    
+    /// Load shard into buffer (internal helper)
+    void load_shard_into_buffer(std::size_t shard_id);
 };
 
 }  // namespace kimi

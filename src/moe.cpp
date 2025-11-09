@@ -57,4 +57,37 @@ MoERouter::route(const Eigen::VectorXf& hidden) const {
     return {indices, weights};
 }
 
+std::vector<int> MoERouter::get_top_experts(const Eigen::VectorXf& hidden, std::size_t top_k) const {
+    // Gate projection: hidden @ gate_weight → [384] logits
+    Eigen::VectorXf logits = gate_weight_.transpose() * hidden;
+    
+    // Apply temperature
+    logits /= temperature_;
+    
+    // Top-K selection
+    std::vector<std::pair<float, int>> scores;
+    scores.reserve(logits.size());
+    for (int i = 0; i < logits.size(); ++i) {
+        scores.emplace_back(logits(i), i);
+    }
+    
+    // Partial sort for top-K
+    std::size_t actual_k = std::min(top_k, static_cast<std::size_t>(logits.size()));
+    std::partial_sort(
+        scores.begin(),
+        scores.begin() + actual_k,
+        scores.end(),
+        [](const auto& a, const auto& b) { return a.first > b.first; }
+    );
+    
+    // Extract top-K indices
+    std::vector<int> indices;
+    indices.reserve(actual_k);
+    for (std::size_t i = 0; i < actual_k; ++i) {
+        indices.push_back(scores[i].second);
+    }
+    
+    return indices;
+}
+
 }  // namespace kimi

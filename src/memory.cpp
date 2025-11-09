@@ -7,6 +7,7 @@
 #include <tbb/blocked_range.h>
 #include <cstring>
 #include <list>
+#include <unordered_set>
 
 #ifdef _WIN32
 #include <windows.h>
@@ -17,6 +18,42 @@
 #endif
 
 namespace kimi {
+
+// ShardBuffer implementation
+ShardBuffer::ShardBuffer(std::size_t max_size)
+    : max_size_(max_size) {
+}
+
+bool ShardBuffer::contains(std::size_t shard_id) const {
+    std::shared_lock<std::shared_mutex> lock(mutex_);
+    return shard_set_.find(shard_id) != shard_set_.end();
+}
+
+void ShardBuffer::add(std::size_t shard_id) {
+    std::unique_lock<std::shared_mutex> lock(mutex_);
+    
+    // If already in buffer, don't add again (no reordering)
+    if (shard_set_.find(shard_id) != shard_set_.end()) {
+        return;
+    }
+    
+    // Evict oldest if full
+    if (buffer_.size() >= max_size_) {
+        evict_oldest();
+    }
+    
+    // Add to buffer (FIFO)
+    buffer_.push_back(shard_id);
+    shard_set_.insert(shard_id);
+}
+
+void ShardBuffer::evict_oldest() {
+    if (buffer_.empty()) return;
+    
+    std::size_t oldest = buffer_.front();
+    buffer_.pop_front();
+    shard_set_.erase(oldest);
+}
 
 // MmapDeleter implementation
 void TieredMemory::MmapDeleter::operator()(void* ptr) const {
@@ -82,7 +119,8 @@ TieredMemory::TieredMemory(const std::filesystem::path& shard_dir,
     , shard_dir_(shard_dir)
     , experts_per_shard_(experts_per_shard)
     , hidden_size_(hidden_size)
-    , intermediate_size_(intermediate_size) {
+    , intermediate_size_(intermediate_size)
+    , shard_buffer_(16) {  // Circular buffer for top-16 shards
 }
 
 std::pair<void*, std::size_t> TieredMemory::get_shard_mmap(std::size_t shard_id) {
@@ -223,6 +261,13 @@ ExpertWeights TieredMemory::parse_expert_from_mmap(void* mmap_ptr, std::size_t f
 }
 
 const ExpertWeights* TieredMemory::load_expert(std::size_t expert_id) {
+    // Compute shard ID (before acquiring locks)
+    std::size_t shard_id = expert_id / experts_per_shard_;
+    std::size_t expert_in_shard = expert_id % experts_per_shard_;
+    
+    // Check if shard is in buffer (shard-level prefetching) - do this before cache lock
+    bool shard_in_buffer = shard_buffer_.contains(shard_id);
+    
     std::unique_lock<std::shared_mutex> lock(cache_mutex_);
     
     // Check L1 cache first
@@ -231,7 +276,22 @@ const ExpertWeights* TieredMemory::load_expert(std::size_t expert_id) {
         // Update LRU
         lru_order_.remove(expert_id);
         lru_order_.push_back(expert_id);
+        
+        // Update metrics (shard was in buffer if prefetched)
+        if (shard_in_buffer) {
+            metrics_.shard_hits++;
+            metrics_.prefetch_hits++;
+        }
         return it->second.get();
+    }
+    
+    // Update metrics
+    if (shard_in_buffer) {
+        metrics_.shard_hits++;
+        metrics_.prefetch_hits++;  // Prefetched shard was used
+    } else {
+        metrics_.shard_misses++;
+        metrics_.nvme_reads++;  // Will need to read from NVMe
     }
     
     // Evict LRU if cache is full
@@ -243,10 +303,7 @@ const ExpertWeights* TieredMemory::load_expert(std::size_t expert_id) {
         }
     }
     
-    // Load from L2 (mmap)
-    std::size_t shard_id = expert_id / experts_per_shard_;
-    std::size_t expert_in_shard = expert_id % experts_per_shard_;
-    
+    // Load from L2 (mmap) - shard may already be mmapped if in buffer
     auto [mmap_ptr, file_size] = get_shard_mmap(shard_id);
     ExpertWeights weights = parse_expert_from_mmap(mmap_ptr, file_size, expert_in_shard, hidden_size_, intermediate_size_);
     
@@ -269,6 +326,77 @@ void TieredMemory::prefetch_experts(const std::vector<std::size_t>& expert_ids) 
             }
         }
     );
+}
+
+void TieredMemory::prefetch_shards(const std::vector<std::size_t>& expert_ids) {
+    // Compute shard IDs from expert IDs
+    std::unordered_set<std::size_t> shard_set;
+    for (std::size_t expert_id : expert_ids) {
+        std::size_t shard_id = expert_id / experts_per_shard_;
+        shard_set.insert(shard_id);
+    }
+    
+    // Convert to vector and limit to top-16 shards
+    std::vector<std::size_t> shard_ids(shard_set.begin(), shard_set.end());
+    if (shard_ids.size() > 16) {
+        shard_ids.resize(16);
+    }
+    
+    metrics_.prefetch_requests += shard_ids.size();
+    
+    // Load shards into buffer in parallel
+    tbb::parallel_for(
+        tbb::blocked_range<std::size_t>(0, shard_ids.size()),
+        [this, &shard_ids](const tbb::blocked_range<std::size_t>& range) {
+            for (std::size_t i = range.begin(); i < range.end(); ++i) {
+                load_shard_into_buffer(shard_ids[i]);
+            }
+        }
+    );
+}
+
+void TieredMemory::load_shard_into_buffer(std::size_t shard_id) {
+    // Check if already in buffer
+    if (shard_buffer_.contains(shard_id)) {
+        return;  // Already prefetched
+    }
+    
+    // Load shard mmap (this ensures shard is in L2 memory)
+    // The actual mmap is lazy, but we trigger it here to warm up the OS page cache
+    {
+        std::shared_lock<std::shared_mutex> lock(mmap_mutex_);
+        if (l2_mmaps_.find(shard_id) != l2_mmaps_.end()) {
+            // Already mmapped, just add to buffer
+            shard_buffer_.add(shard_id);
+            return;
+        }
+    }
+    
+    // Need to load shard - do it with exclusive lock
+    get_shard_mmap(shard_id);
+    
+    // Add to circular buffer (FIFO eviction if full)
+    shard_buffer_.add(shard_id);
+}
+
+void TieredMemory::prefetch_shards_attention_informed(const std::vector<std::size_t>& expert_ids,
+                                                       const Eigen::VectorXf& attention_weights) {
+    // Attention-informed prefetching heuristic:
+    // 1. Identify token positions with high attention weights
+    // 2. Prefetch shards that might be needed for those positions
+    // 3. This is a simplified version - can be enhanced with historical tracking
+    
+    // For now, use router-based prefetching as base
+    prefetch_shards(expert_ids);
+    
+    // If attention weights are available and non-empty, we could:
+    // - Track which shards were used for high-attention positions
+    // - Prefetch those shards 1-2 steps ahead
+    // This requires maintaining a token_position -> shard_id mapping
+    // which is left as future enhancement
+    
+    // Current implementation: router-based prefetching is the primary mechanism
+    // Attention weights can be used to refine prefetching in future iterations
 }
 
 }  // namespace kimi

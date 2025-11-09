@@ -57,6 +57,9 @@ public:
     /// Route to top-8 experts, returns (expert_indices, softmax_weights)
     std::pair<std::array<int, 8>, std::array<float, 8>>
     route(const Eigen::VectorXf& hidden) const;
+    
+    /// Get top-N experts for prefetching (returns expert indices only)
+    std::vector<int> get_top_experts(const Eigen::VectorXf& hidden, std::size_t top_k) const;
 
 private:
     Eigen::MatrixXf gate_weight_;  // [hidden, 384]

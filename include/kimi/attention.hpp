@@ -31,6 +31,10 @@ public:
                                      const Eigen::VectorXf& k,
                                      const Eigen::VectorXf& v,
                                      KVCache& kv) const;
+    
+    /// Get attention weights for current token (optional, for attention-informed prefetching)
+    /// Returns attention distribution over previous tokens [seq_len]
+    Eigen::VectorXf get_attention_weights(const Eigen::VectorXf& q, KVCache& kv) const;
 
 private:
     Eigen::MatrixXf wq_, wk_, wv_, wo_;  // All [7168, 7168]
