@@ -179,4 +179,8 @@ cmake --build . --config Release
 
 ## License
 
-MIT
+This project is licensed under the MIT License. See [LICENSE.txt](LICENSE.txt) or [LICENSE.md](LICENSE.md) for details.
+
+## Contributing
+
+Contributions are welcome! Please read [CONTRIBUTING.md](CONTRIBUTING.md) for guidelines on how to contribute to this project.
