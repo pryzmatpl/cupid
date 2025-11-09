@@ -87,6 +87,8 @@ set(SOURCES
     src/safetensors.cpp
     src/rope.cpp
     src/tokenizer.cpp
+    src/gpu_memory.cpp
+    src/gpu_compute.cpp
 )
 
 # Headers
@@ -102,6 +104,8 @@ set(HEADERS
     include/kimi/quantization.hpp
     include/kimi/safetensors.hpp
     include/kimi/tokenizer.hpp
+    include/kimi/gpu_memory.hpp
+    include/kimi/gpu_compute.hpp
 )
 
 # Executable
@@ -121,6 +125,39 @@ target_link_libraries(${PROJECT_NAME} PRIVATE
     nlohmann_json::nlohmann_json
     TBB::tbb
 )
+
+# ROCm/HIP detection and linking
+find_path(ROCM_INCLUDE_DIR hip/hip_runtime.h
+    PATHS
+    /opt/rocm/include
+    /usr/include
+    ENV ROCM_PATH
+    PATH_SUFFIXES include
+)
+
+if(ROCM_INCLUDE_DIR)
+    message(STATUS "Found ROCm: ${ROCM_INCLUDE_DIR}")
+    target_include_directories(${PROJECT_NAME} PRIVATE ${ROCM_INCLUDE_DIR})
+    
+    # Find ROCm libraries
+    find_library(AMD_HIP_LIB amdhip64
+        PATHS
+        /opt/rocm/lib
+        /usr/lib
+        ENV ROCM_PATH
+        PATH_SUFFIXES lib lib64
+    )
+    
+    if(AMD_HIP_LIB)
+        target_link_libraries(${PROJECT_NAME} PRIVATE ${AMD_HIP_LIB})
+        target_compile_definitions(${PROJECT_NAME} PRIVATE __HIP_PLATFORM_AMD__)
+        message(STATUS "Found AMD HIP library: ${AMD_HIP_LIB}")
+    else()
+        message(WARNING "ROCm headers found but HIP library not found. GPU support will be disabled.")
+    endif()
+else()
+    message(STATUS "ROCm not found. Building CPU-only version.")
+endif()
 
 # Platform-specific linking
 if(PLATFORM_LINUX)
@@ -158,6 +195,8 @@ if(BUILD_TESTS)
                    tests/test_model.cpp
                    tests/test_expert_weights.cpp
                    tests/test_shard_prefetching.cpp
+                   tests/test_gpu_memory.cpp
+                   tests/test_gpu_compute.cpp
                )
         
         # Source files without main.cpp
@@ -169,6 +208,8 @@ if(BUILD_TESTS)
             src/safetensors.cpp
             src/rope.cpp
             src/tokenizer.cpp
+            src/gpu_memory.cpp
+            src/gpu_compute.cpp
         )
         
         add_executable(${PROJECT_NAME}-test ${TEST_SOURCES} ${TEST_LIB_SOURCES} ${HEADERS})
@@ -189,6 +230,13 @@ if(BUILD_TESTS)
         
         if(PLATFORM_MACOS)
             target_link_libraries(${PROJECT_NAME}-test PRIVATE c++abi)
+        endif()
+        
+        # Link ROCm for tests if available
+        if(ROCM_INCLUDE_DIR AND AMD_HIP_LIB)
+            target_include_directories(${PROJECT_NAME}-test PRIVATE ${ROCM_INCLUDE_DIR})
+            target_link_libraries(${PROJECT_NAME}-test PRIVATE ${AMD_HIP_LIB})
+            target_compile_definitions(${PROJECT_NAME}-test PRIVATE __HIP_PLATFORM_AMD__)
         endif()
         
         add_test(NAME ${PROJECT_NAME}-test COMMAND ${PROJECT_NAME}-test)

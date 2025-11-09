@@ -4,6 +4,8 @@
 #include "kimi/moe.hpp"
 #include "kimi/tokenizer.hpp"
 #include "kimi/memory.hpp"
+#include "kimi/gpu_memory.hpp"
+#include "kimi/gpu_compute.hpp"
 #include <algorithm>
 #include <stdexcept>
 #include <random>
@@ -18,12 +20,14 @@
 namespace kimi {
 
 // DecoderLayer implementation
-DecoderLayer::DecoderLayer(const KimiConfig& config, std::shared_ptr<TieredMemory> mem)
+DecoderLayer::DecoderLayer(const KimiConfig& config, std::shared_ptr<TieredMemory> mem,
+                           std::shared_ptr<GpuCompute> gpu)
     : attn_norm(config.hidden_size, config.rms_norm_eps)
     , ffn_norm(config.hidden_size, config.rms_norm_eps)
     , attn(config)
     , router(config.hidden_size, config.num_experts)
-    , memory(mem) {
+    , memory(mem)
+    , gpu_compute(std::move(gpu)) {
 }
 
 Eigen::VectorXf DecoderLayer::forward(Eigen::VectorXf h, KVCache& kv) {
@@ -38,22 +42,47 @@ Eigen::VectorXf DecoderLayer::forward(Eigen::VectorXf h, KVCache& kv) {
     
     Eigen::VectorXf ffn_out = Eigen::VectorXf::Zero(h.size());
     
-    // 1. Ensure experts are in L1 (may trigger page-in)
+    // 1. Ensure experts are in L1 (may trigger page-in), optionally load to GPU
     std::array<const ExpertWeights*, 8> expert_ptrs;
+    std::array<bool, 8> expert_on_gpu;
     for (int i = 0; i < 8; ++i) {
         expert_ptrs[i] = memory->load_expert(indices[i]);
+        // Try to load to GPU if available
+        if (gpu_compute && gpu_compute->is_available()) {
+            expert_on_gpu[i] = memory->load_expert_to_gpu(indices[i]);
+        } else {
+            expert_on_gpu[i] = false;
+        }
     }
     
-    // 2. Parallel dispatch to 8 experts
+    // 2. Parallel dispatch to 8 experts (CPU or GPU)
     std::mutex ffn_mutex;
     tbb::parallel_for(0, 8, [&](int i) {
-        // Each expert has 3 weight matrices (gate, up, down)
-        const ExpertWeights* ew = expert_ptrs[i];
-        if (!ew || !ew->gate || !ew->up || !ew->down) {
-            return;  // Skip if weights not loaded
+        Eigen::VectorXf local;
+        
+        // Try GPU path if available and expert is on GPU
+        if (gpu_compute && gpu_compute->is_available() && expert_on_gpu[i]) {
+            const ExpertWeights* ew = expert_ptrs[i];
+            if (ew && ew->gate && ew->up && ew->down) {
+                // Use GPU compute for expert FFN
+                local = gpu_compute->expert_ffn(
+                    h_norm2,
+                    ew->gate->data.data(), ew->gate->rows, ew->gate->cols,
+                    ew->up->data.data(), ew->up->rows, ew->up->cols,
+                    ew->down->data.data(), ew->down->rows, ew->down->cols
+                );
+            } else {
+                local = Eigen::VectorXf::Zero(h_norm2.size());
+            }
+        } else {
+            // CPU path (original)
+            const ExpertWeights* ew = expert_ptrs[i];
+            if (!ew || !ew->gate || !ew->up || !ew->down) {
+                return;  // Skip if weights not loaded
+            }
+            ExpertFFN expert(ew->gate.get(), ew->down.get(), ew->up.get());
+            local = expert(h_norm2);
         }
-        ExpertFFN expert(ew->gate.get(), ew->down.get(), ew->up.get());
-        Eigen::VectorXf local = expert(h_norm2);
         
         std::lock_guard<std::mutex> lk(ffn_mutex);
         ffn_out += weights[i] * local;
@@ -81,19 +110,49 @@ KimiModel::KimiModel()
     // Initialize with defaults
     // Calculate experts per shard: 384 experts / 62 shards ≈ 6.2, use 6-7 per shard
     std::size_t experts_per_shard = 6;  // Approximate distribution
+    
+    // Initialize GPU memory manager (if available)
+    auto gpu_memory = std::make_shared<GpuMemoryManager>();
+    std::shared_ptr<GpuCompute> gpu_compute = nullptr;
+    if (gpu_memory->is_available()) {
+        gpu_compute = std::make_shared<GpuCompute>(gpu_memory);
+    }
+    
     memory_ = std::make_shared<TieredMemory>(
         std::filesystem::path("models/Kimi-K2-Thinking"),
         experts_per_shard,
         32,  // Keep top 32 experts in RAM
         config_.hidden_size,
-        config_.intermediate_size
+        config_.intermediate_size,
+        gpu_memory
     );
+    
+    // Initialize layers with GPU compute
+    layers_.reserve(config_.num_layers);
+    for (int i = 0; i < config_.num_layers; ++i) {
+        layers_.emplace_back(config_, memory_, gpu_compute);
+    }
 }
 
 void KimiModel::load(const std::filesystem::path& dir) {
     // Update memory to use the provided directory
     std::size_t experts_per_shard = 6;
-    memory_ = std::make_shared<TieredMemory>(dir, experts_per_shard, 32, config_.hidden_size, config_.intermediate_size);
+    
+    // Initialize GPU memory manager (if available)
+    auto gpu_memory = std::make_shared<GpuMemoryManager>();
+    std::shared_ptr<GpuCompute> gpu_compute = nullptr;
+    if (gpu_memory->is_available()) {
+        gpu_compute = std::make_shared<GpuCompute>(gpu_memory);
+    }
+    
+    memory_ = std::make_shared<TieredMemory>(dir, experts_per_shard, 32, config_.hidden_size, config_.intermediate_size, gpu_memory);
+    
+    // Reinitialize layers with GPU compute
+    layers_.clear();
+    layers_.reserve(config_.num_layers);
+    for (int i = 0; i < config_.num_layers; ++i) {
+        layers_.emplace_back(config_, memory_, gpu_compute);
+    }
     
     // Load config.json
     std::filesystem::path config_path = dir / "config.json";

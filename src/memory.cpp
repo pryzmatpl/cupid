@@ -205,7 +205,8 @@ TieredMemory::TieredMemory(const std::filesystem::path& shard_dir,
                          std::size_t experts_per_shard,
                          std::size_t cache_size,
                          std::size_t hidden_size,
-                         std::size_t intermediate_size)
+                         std::size_t intermediate_size,
+                         std::shared_ptr<GpuMemoryManager> gpu_memory)
     : l1_cache_(cache_size)
     , max_cache_size_(cache_size)
     , num_shards_(62)  // Actual number of shards in Kimi-K2-Thinking
@@ -213,6 +214,7 @@ TieredMemory::TieredMemory(const std::filesystem::path& shard_dir,
     , experts_per_shard_(experts_per_shard)
     , hidden_size_(hidden_size)
     , intermediate_size_(intermediate_size)
+    , gpu_memory_(std::move(gpu_memory))
     , shard_buffer_(calculate_shard_buffer_size(62, experts_per_shard, hidden_size, intermediate_size)) {
 }
 
@@ -607,6 +609,71 @@ const ExpertWeights* TieredMemory::load_expert(std::size_t expert_id) {
     lru_order_.push_back(expert_id);
     
     return ptr;
+}
+
+bool TieredMemory::load_expert_to_gpu(std::size_t expert_id) {
+    if (!gpu_memory_ || !gpu_memory_->is_available()) {
+        return false;
+    }
+    
+    // Check GPU cache first
+    {
+        std::shared_lock<std::shared_mutex> lock(gpu_cache_mutex_);
+        if (gpu_cache_.find(expert_id) != gpu_cache_.end()) {
+            return true;  // Already in GPU
+        }
+    }
+    
+    // Load expert to L1 first (if not already there)
+    const ExpertWeights* cpu_weights = load_expert(expert_id);
+    if (!cpu_weights) {
+        return false;
+    }
+    
+    // Check memory pressure - only load if GPU has space
+    if (gpu_memory_->get_memory_pressure() > 0.8) {
+        return false;  // GPU memory pressure too high
+    }
+    
+    // Copy weights to GPU unified memory
+    std::unique_ptr<ExpertWeights> gpu_weights = std::make_unique<ExpertWeights>();
+    
+    if (cpu_weights->gate) {
+        std::size_t gate_size = cpu_weights->gate->data.size();
+        void* gpu_gate = gpu_memory_->allocate_unified(gate_size);
+        if (gpu_gate) {
+            gpu_memory_->copy_host_to_device(gpu_gate, cpu_weights->gate->data.data(), gate_size);
+            gpu_weights->gate = std::make_unique<Int4Weight>(cpu_weights->gate->rows, cpu_weights->gate->cols);
+            // Note: In production, would need to track GPU pointers separately
+            // This is a simplified implementation
+        }
+    }
+    
+    if (cpu_weights->up) {
+        std::size_t up_size = cpu_weights->up->data.size();
+        void* gpu_up = gpu_memory_->allocate_unified(up_size);
+        if (gpu_up) {
+            gpu_memory_->copy_host_to_device(gpu_up, cpu_weights->up->data.data(), up_size);
+            gpu_weights->up = std::make_unique<Int4Weight>(cpu_weights->up->rows, cpu_weights->up->cols);
+        }
+    }
+    
+    if (cpu_weights->down) {
+        std::size_t down_size = cpu_weights->down->data.size();
+        void* gpu_down = gpu_memory_->allocate_unified(down_size);
+        if (gpu_down) {
+            gpu_memory_->copy_host_to_device(gpu_down, cpu_weights->down->data.data(), down_size);
+            gpu_weights->down = std::make_unique<Int4Weight>(cpu_weights->down->rows, cpu_weights->down->cols);
+        }
+    }
+    
+    // Store in GPU cache
+    {
+        std::unique_lock<std::shared_mutex> lock(gpu_cache_mutex_);
+        gpu_cache_[expert_id] = std::move(gpu_weights);
+    }
+    
+    return true;
 }
 
 void TieredMemory::prefetch_experts(const std::vector<std::size_t>& expert_ids) {

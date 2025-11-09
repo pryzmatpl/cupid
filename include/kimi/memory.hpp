@@ -15,6 +15,7 @@
 #include "tensor.hpp"
 #include "quantization.hpp"
 #include "safetensors.hpp"
+#include "gpu_memory.hpp"
 
 namespace kimi {
 
@@ -132,15 +133,16 @@ private:
     void evict_lru();
 };
 
-/// Tiered memory manager: L1 (RAM) + L2 (NVMe mmap)
-/// Zero-copy memory mapping with OS paging
+/// Tiered memory manager: L0 (GPU VRAM) + L1 (RAM) + L2 (NVMe mmap)
+/// Zero-copy memory mapping with OS paging and GPU unified memory
 class TieredMemory {
 public:
     TieredMemory(const std::filesystem::path& shard_dir,
                  std::size_t experts_per_shard,
                  std::size_t cache_size,
                  std::size_t hidden_size = 7168,
-                 std::size_t intermediate_size = 2048);
+                 std::size_t intermediate_size = 2048,
+                 std::shared_ptr<GpuMemoryManager> gpu_memory = nullptr);
     
     /// Calculate optimal shard buffer size based on available RAM
     /// Uses 73% of RAM for shards, leaving 20%+ for OS
@@ -158,6 +160,13 @@ public:
     /// Load expert from L2 (NVMe) into L1 (RAM) cache
     /// Returns ExpertWeights pointer (cached)
     const ExpertWeights* load_expert(std::size_t expert_id);
+    
+    /// Load expert to GPU VRAM (L0) if available
+    /// Returns true if loaded to GPU, false otherwise
+    bool load_expert_to_gpu(std::size_t expert_id);
+    
+    /// Get GPU memory manager (if available)
+    std::shared_ptr<GpuMemoryManager> get_gpu_memory() const { return gpu_memory_; }
     
     /// Prefetch next N experts in parallel using TBB
     void prefetch_experts(const std::vector<std::size_t>& expert_ids);
@@ -206,6 +215,13 @@ private:
     std::size_t experts_per_shard_;
     std::size_t hidden_size_;
     std::size_t intermediate_size_;
+    
+    // GPU memory manager (optional)
+    std::shared_ptr<GpuMemoryManager> gpu_memory_;
+    
+    // GPU cache for expert weights (L0 tier)
+    std::unordered_map<std::size_t, std::unique_ptr<ExpertWeights>> gpu_cache_;
+    mutable std::shared_mutex gpu_cache_mutex_;
     
     // Shard-level circular buffer for prefetching
     ShardBuffer shard_buffer_;

@@ -8,6 +8,7 @@
 #include "norm.hpp"
 #include "kv_cache.hpp"
 #include "quantization.hpp"
+#include "gpu_compute.hpp"
 #include <memory>
 #include <vector>
 #include <string>
@@ -28,8 +29,10 @@ struct DecoderLayer {
     MlaAttention attn;
     MoERouter router;
     std::shared_ptr<TieredMemory> memory;
+    std::shared_ptr<GpuCompute> gpu_compute;
     
-    DecoderLayer(const KimiConfig& config, std::shared_ptr<TieredMemory> mem);
+    DecoderLayer(const KimiConfig& config, std::shared_ptr<TieredMemory> mem,
+                 std::shared_ptr<GpuCompute> gpu = nullptr);
     
     /// Forward pass
     Eigen::VectorXf forward(Eigen::VectorXf h, KVCache& kv);
