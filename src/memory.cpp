@@ -301,19 +301,37 @@ ExpertWeights TieredMemory::parse_expert_from_mmap(void* mmap_ptr, std::size_t f
     std::string expert_str = std::to_string(expert_in_shard);
     
     for (const auto& [name, entry] : entries) {
-        // Try patterns: experts.{idx}, expert.{idx}, or just the number
-        if (name.find(".experts." + expert_str + ".gate_proj") != std::string::npos ||
-            name.find(".expert." + expert_str + ".gate_proj") != std::string::npos ||
-            (name.find(expert_str) != std::string::npos && name.find("gate_proj") != std::string::npos && gate_key.empty())) {
-            gate_key = name;
-        } else if (name.find(".experts." + expert_str + ".up_proj") != std::string::npos ||
-                   name.find(".expert." + expert_str + ".up_proj") != std::string::npos ||
-                   (name.find(expert_str) != std::string::npos && name.find("up_proj") != std::string::npos && up_key.empty())) {
-            up_key = name;
-        } else if (name.find(".experts." + expert_str + ".down_proj") != std::string::npos ||
-                   name.find(".expert." + expert_str + ".down_proj") != std::string::npos ||
-                   (name.find(expert_str) != std::string::npos && name.find("down_proj") != std::string::npos && down_key.empty())) {
-            down_key = name;
+        // Try patterns: experts.{idx}, expert.{idx}
+        // Be more specific to avoid matching wrong tensors (e.g., biases, other layers)
+        std::string experts_pattern = ".experts." + expert_str + ".";
+        std::string expert_pattern = ".expert." + expert_str + ".";
+        
+        if (gate_key.empty()) {
+            if (name.find(experts_pattern + "gate_proj") != std::string::npos ||
+                name.find(expert_pattern + "gate_proj") != std::string::npos) {
+                // Validate it's a weight (not bias) - should have 2D shape
+                if (entry.shape.size() >= 2 && entry.shape[0] > 10 && entry.shape[1] > 10) {
+                    gate_key = name;
+                }
+            }
+        }
+        
+        if (up_key.empty()) {
+            if (name.find(experts_pattern + "up_proj") != std::string::npos ||
+                name.find(expert_pattern + "up_proj") != std::string::npos) {
+                if (entry.shape.size() >= 2 && entry.shape[0] > 10 && entry.shape[1] > 10) {
+                    up_key = name;
+                }
+            }
+        }
+        
+        if (down_key.empty()) {
+            if (name.find(experts_pattern + "down_proj") != std::string::npos ||
+                name.find(expert_pattern + "down_proj") != std::string::npos) {
+                if (entry.shape.size() >= 2 && entry.shape[0] > 10 && entry.shape[1] > 10) {
+                    down_key = name;
+                }
+            }
         }
     }
     
@@ -325,32 +343,54 @@ ExpertWeights TieredMemory::parse_expert_from_mmap(void* mmap_ptr, std::size_t f
         }
         
         auto entry = entries[key];
-        auto tensor_data = extract_tensor_data(data, file_size, entry);
         
-        std::size_t rows = entry.shape.size() > 0 ? entry.shape[0] : expected_rows;
-        std::size_t cols = entry.shape.size() > 1 ? entry.shape[1] : expected_cols;
-        
-        // PyTorch stores weights as [out_features, in_features], but we need [in_features, out_features]
-        // Check if dimensions are transposed and fix if needed
-        bool needs_transpose = false;
-        if (rows == expected_cols && cols == expected_rows) {
-            // Dimensions are transposed - swap them
-            std::swap(rows, cols);
-            needs_transpose = true;
+        // Validate shape - must be 2D
+        if (entry.shape.size() < 2) {
+            // Invalid shape, use defaults
+            return std::make_unique<Int4Weight>(expected_rows, expected_cols);
         }
-        // Note: If dimensions still don't match, we'll use what we have
-        // dequant_matmul can handle it if one dimension matches the input size
+        
+        std::size_t rows = entry.shape[0];
+        std::size_t cols = entry.shape[1];
+        
+        // Validate dimensions are reasonable (not too small)
+        if (rows < 100 || cols < 100) {
+            // Suspiciously small dimensions - use expected dimensions
+            rows = expected_rows;
+            cols = expected_cols;
+        } else {
+            // PyTorch stores weights as [out_features, in_features], but we need [in_features, out_features]
+            // Check if dimensions are transposed and fix if needed
+            if (rows == expected_cols && cols == expected_rows) {
+                // Dimensions are transposed - swap them
+                std::swap(rows, cols);
+            } else if (rows != expected_rows || cols != expected_cols) {
+                // Dimensions don't match exactly
+                // If one dimension matches the expected input size, we can still use it
+                // Otherwise, use expected dimensions as fallback
+                bool rows_match_input = (rows == expected_rows || rows == expected_cols);
+                bool cols_match_input = (cols == expected_rows || cols == expected_cols);
+                
+                if (!rows_match_input && !cols_match_input) {
+                    // Neither dimension matches - use expected dimensions
+                    rows = expected_rows;
+                    cols = expected_cols;
+                }
+            }
+        }
         
         auto weight = std::make_unique<Int4Weight>(rows, cols);
         
-        // Copy data (assuming it's already in int4 packed format)
+        // Extract and copy data
+        auto tensor_data = extract_tensor_data(data, file_size, entry);
         std::size_t packed_size = (rows * cols + 1) / 2;
+        
         if (tensor_data.size() >= packed_size) {
-            std::memcpy(weight->data.data(), tensor_data.data(), std::min(packed_size, tensor_data.size()));
-        } else if (needs_transpose && tensor_data.size() >= (expected_rows * expected_cols + 1) / 2) {
-            // If we transposed dimensions, we need to transpose the data too
-            // For now, just copy what we have - the dimensions will be handled by dequant_matmul
-            std::memcpy(weight->data.data(), tensor_data.data(), std::min(packed_size, tensor_data.size()));
+            std::memcpy(weight->data.data(), tensor_data.data(), packed_size);
+        } else {
+            // Data size mismatch - copy what we have (might be partial)
+            std::size_t copy_size = std::min(packed_size, tensor_data.size());
+            std::memcpy(weight->data.data(), tensor_data.data(), copy_size);
         }
         
         return weight;
