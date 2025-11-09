@@ -514,10 +514,10 @@ This project is licensed under the MIT License - see [LICENSE.txt](LICENSE.txt) 
 If you use Cupid in your research, please cite:
 
 ```bibtex
-@software{cupid2024,
+@software{cupid2025,
   title={Cupid: AMD GPU-Accelerated Inference for Large Language Models},
   author={Cupid Contributors},
-  year={2024},
+  year={2025},
   url={https://github.com/your-org/cupid}
 }
 ```
