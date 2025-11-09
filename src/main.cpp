@@ -28,7 +28,6 @@ void run_chat_mode(kimi::KimiModel& model, int max_tokens) {
     kimi::KVCache kv_cache(256 * 1024, 7168);  // 256K context, 7168 hidden size
     
     std::string line;
-    bool first_message = true;
     
     while (true) {
         std::cout << "You: ";
@@ -47,7 +46,6 @@ void run_chat_mode(kimi::KimiModel& model, int max_tokens) {
                 // Clear KV cache
                 kv_cache.clear();
                 std::cout << "Conversation history cleared.\n" << std::endl;
-                first_message = true;
                 continue;
             } else if (line == "/quit" || line == "/exit" || line == "/q") {
                 std::cout << "Goodbye!\n" << std::endl;
@@ -66,7 +64,6 @@ void run_chat_mode(kimi::KimiModel& model, int max_tokens) {
             auto output = model.chat(line, kv_cache, max_tokens);
             
             std::cout << output.text << std::endl << std::endl;
-            first_message = false;
         } catch (const std::exception& e) {
             std::cerr << "\nError: " << e.what() << std::endl;
         }

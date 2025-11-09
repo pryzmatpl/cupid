@@ -62,7 +62,9 @@ class TieredMemory {
 public:
     TieredMemory(const std::filesystem::path& shard_dir,
                  std::size_t experts_per_shard,
-                 std::size_t cache_size);
+                 std::size_t cache_size,
+                 std::size_t hidden_size = 7168,
+                 std::size_t intermediate_size = 2048);
     
     // Non-copyable, movable
     TieredMemory(const TieredMemory&) = delete;
@@ -86,6 +88,8 @@ private:
     std::size_t num_shards_;
     std::filesystem::path shard_dir_;
     std::size_t experts_per_shard_;
+    std::size_t hidden_size_;
+    std::size_t intermediate_size_;
     // Use a type-erased deleter for platform-specific cleanup
     struct MmapDeleter {
         void operator()(void* ptr) const;
@@ -96,7 +100,8 @@ private:
     std::pair<void*, std::size_t> get_shard_mmap(std::size_t shard_id);
     
     /// Parse safetensors and extract expert weights (gate, up, down)
-    ExpertWeights parse_expert_from_mmap(void* mmap_ptr, std::size_t file_size, std::size_t expert_in_shard);
+    ExpertWeights parse_expert_from_mmap(void* mmap_ptr, std::size_t file_size, std::size_t expert_in_shard,
+                                         std::size_t hidden_size, std::size_t intermediate_size);
 };
 
 }  // namespace kimi

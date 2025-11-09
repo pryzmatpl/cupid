@@ -73,12 +73,16 @@ void ExpertCache::evict_lru() {
 // TieredMemory implementation
 TieredMemory::TieredMemory(const std::filesystem::path& shard_dir,
                          std::size_t experts_per_shard,
-                         std::size_t cache_size)
+                         std::size_t cache_size,
+                         std::size_t hidden_size,
+                         std::size_t intermediate_size)
     : l1_cache_(cache_size)
     , max_cache_size_(cache_size)
     , num_shards_(62)  // Actual number of shards in Kimi-K2-Thinking
     , shard_dir_(shard_dir)
-    , experts_per_shard_(experts_per_shard) {
+    , experts_per_shard_(experts_per_shard)
+    , hidden_size_(hidden_size)
+    , intermediate_size_(intermediate_size) {
 }
 
 std::pair<void*, std::size_t> TieredMemory::get_shard_mmap(std::size_t shard_id) {
@@ -155,19 +159,30 @@ std::pair<void*, std::size_t> TieredMemory::get_shard_mmap(std::size_t shard_id)
     return {mmap_ptr, file_size};
 }
 
-ExpertWeights TieredMemory::parse_expert_from_mmap(void* mmap_ptr, std::size_t file_size, std::size_t expert_in_shard) {
+ExpertWeights TieredMemory::parse_expert_from_mmap(void* mmap_ptr, std::size_t file_size, std::size_t expert_in_shard,
+                                                    std::size_t hidden_size, std::size_t intermediate_size) {
     const std::uint8_t* data = static_cast<const std::uint8_t*>(mmap_ptr);
     auto entries = parse_safetensors_header(data, file_size);
     
     // Find expert weights (gate, up, down projections)
     // Pattern: layers.{layer_idx}.mlp.experts.{expert_idx}.gate_proj.weight
+    // Try multiple patterns: expert might be in different layers
     std::string gate_key, up_key, down_key;
+    std::string expert_str = std::to_string(expert_in_shard);
+    
     for (const auto& [name, entry] : entries) {
-        if (name.find("experts." + std::to_string(expert_in_shard) + ".gate_proj") != std::string::npos) {
+        // Try patterns: experts.{idx}, expert.{idx}, or just the number
+        if (name.find(".experts." + expert_str + ".gate_proj") != std::string::npos ||
+            name.find(".expert." + expert_str + ".gate_proj") != std::string::npos ||
+            (name.find(expert_str) != std::string::npos && name.find("gate_proj") != std::string::npos && gate_key.empty())) {
             gate_key = name;
-        } else if (name.find("experts." + std::to_string(expert_in_shard) + ".up_proj") != std::string::npos) {
+        } else if (name.find(".experts." + expert_str + ".up_proj") != std::string::npos ||
+                   name.find(".expert." + expert_str + ".up_proj") != std::string::npos ||
+                   (name.find(expert_str) != std::string::npos && name.find("up_proj") != std::string::npos && up_key.empty())) {
             up_key = name;
-        } else if (name.find("experts." + std::to_string(expert_in_shard) + ".down_proj") != std::string::npos) {
+        } else if (name.find(".experts." + expert_str + ".down_proj") != std::string::npos ||
+                   name.find(".expert." + expert_str + ".down_proj") != std::string::npos ||
+                   (name.find(expert_str) != std::string::npos && name.find("down_proj") != std::string::npos && down_key.empty())) {
             down_key = name;
         }
     }
@@ -197,12 +212,12 @@ ExpertWeights TieredMemory::parse_expert_from_mmap(void* mmap_ptr, std::size_t f
     };
     
     // Load all three weights with correct dimensions
-    // gate: [hidden, intermediate] = [7168, 2048]
-    // up:   [hidden, intermediate] = [7168, 2048]
-    // down: [intermediate, hidden] = [2048, 7168]
-    auto gate = create_weight(gate_key, 7168, 2048);
-    auto up = create_weight(up_key, 7168, 2048);
-    auto down = create_weight(down_key, 2048, 7168);
+    // gate: [hidden, intermediate]
+    // up:   [hidden, intermediate]
+    // down: [intermediate, hidden]
+    auto gate = create_weight(gate_key, hidden_size, intermediate_size);
+    auto up = create_weight(up_key, hidden_size, intermediate_size);
+    auto down = create_weight(down_key, intermediate_size, hidden_size);
     
     return ExpertWeights(std::move(gate), std::move(up), std::move(down));
 }
@@ -233,7 +248,7 @@ const ExpertWeights* TieredMemory::load_expert(std::size_t expert_id) {
     std::size_t expert_in_shard = expert_id % experts_per_shard_;
     
     auto [mmap_ptr, file_size] = get_shard_mmap(shard_id);
-    ExpertWeights weights = parse_expert_from_mmap(mmap_ptr, file_size, expert_in_shard);
+    ExpertWeights weights = parse_expert_from_mmap(mmap_ptr, file_size, expert_in_shard, hidden_size_, intermediate_size_);
     
     // Insert into L1 cache
     auto weights_ptr = std::make_unique<ExpertWeights>(std::move(weights));

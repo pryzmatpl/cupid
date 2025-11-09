@@ -83,14 +83,16 @@ KimiModel::KimiModel()
     memory_ = std::make_shared<TieredMemory>(
         std::filesystem::path("models/Kimi-K2-Thinking"),
         experts_per_shard,
-        32  // Keep top 32 experts in RAM
+        32,  // Keep top 32 experts in RAM
+        config_.hidden_size,
+        config_.intermediate_size
     );
 }
 
 void KimiModel::load(const std::filesystem::path& dir) {
     // Update memory to use the provided directory
     std::size_t experts_per_shard = 6;
-    memory_ = std::make_shared<TieredMemory>(dir, experts_per_shard, 32);
+    memory_ = std::make_shared<TieredMemory>(dir, experts_per_shard, 32, config_.hidden_size, config_.intermediate_size);
     
     // Load config.json
     std::filesystem::path config_path = dir / "config.json";

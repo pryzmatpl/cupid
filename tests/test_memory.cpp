@@ -26,7 +26,7 @@ TEST(TieredMemoryTest, Construction) {
     std::filesystem::path test_dir = std::filesystem::temp_directory_path() / "kimi_test";
     std::filesystem::create_directories(test_dir);
     
-    TieredMemory memory(test_dir, 12, 32);
+    TieredMemory memory(test_dir, 12, 32, 7168, 2048);
     
     std::filesystem::remove_all(test_dir);
 }
@@ -35,7 +35,7 @@ TEST(TieredMemoryTest, LoadExpert_CacheHit) {
     std::filesystem::path test_dir = std::filesystem::temp_directory_path() / "kimi_test";
     std::filesystem::create_directories(test_dir);
     
-    TieredMemory memory(test_dir, 12, 32);
+    TieredMemory memory(test_dir, 12, 32, 7168, 2048);
     
     // Create a test shard (62 shards total)
     create_test_shard(test_dir / "model-00001-of-000062.safetensors");
@@ -83,7 +83,7 @@ TEST(TieredMemoryTest, PrefetchExperts) {
     std::filesystem::path test_dir = std::filesystem::temp_directory_path() / "kimi_test";
     std::filesystem::create_directories(test_dir);
     
-    TieredMemory memory(test_dir, 12, 32);
+    TieredMemory memory(test_dir, 12, 32, 7168, 2048);
     // Experts 0, 1, 2 are all in shard 0 (12 experts per shard)
     create_test_shard(test_dir / "model-00001-of-000062.safetensors");
     
@@ -105,7 +105,7 @@ TEST(TieredMemoryTest, LoadExpert_ShardNotFound) {
     std::filesystem::path test_dir = std::filesystem::temp_directory_path() / "kimi_test";
     std::filesystem::create_directories(test_dir);
     
-    TieredMemory memory(test_dir, 12, 32);
+    TieredMemory memory(test_dir, 12, 32, 7168, 2048);
     
     EXPECT_THROW({
         memory.load_expert(0);
