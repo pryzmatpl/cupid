@@ -8,6 +8,7 @@
 #include <cstring>
 #include <list>
 #include <unordered_set>
+#include <cmath>
 
 #ifdef _WIN32
 #include <windows.h>
@@ -15,9 +16,65 @@
 #include <sys/mman.h>
 #include <fcntl.h>
 #include <unistd.h>
+#include <sys/sysinfo.h>
+#endif
+
+#ifdef __APPLE__
+#include <sys/sysctl.h>
 #endif
 
 namespace kimi {
+
+// System RAM detection (cross-platform)
+std::uint64_t get_system_ram_bytes() {
+#ifdef _WIN32
+    MEMORYSTATUSEX memInfo;
+    memInfo.dwLength = sizeof(MEMORYSTATUSEX);
+    if (GlobalMemoryStatusEx(&memInfo)) {
+        return static_cast<std::uint64_t>(memInfo.ullTotalPhys);
+    }
+    return 0;
+#elif defined(__APPLE__)
+    // macOS: use sysctl
+    std::uint64_t mem_size = 0;
+    std::size_t len = sizeof(mem_size);
+    int mib[2] = {CTL_HW, HW_MEMSIZE};
+    if (sysctl(mib, 2, &mem_size, &len, nullptr, 0) == 0) {
+        return mem_size;
+    }
+    return 0;
+#else
+    // Linux: use sysinfo
+    struct sysinfo info;
+    if (sysinfo(&info) == 0) {
+        return static_cast<std::uint64_t>(info.totalram) * static_cast<std::uint64_t>(info.mem_unit);
+    }
+    return 0;
+#endif
+}
+
+// Calculate shard size in bytes
+// Each shard contains experts_per_shard experts
+// Each expert has: gate [hidden, intermediate], up [hidden, intermediate], down [intermediate, hidden]
+// All weights are INT4 (4 bits per value, packed as 2 values per byte)
+static std::uint64_t calculate_shard_size_bytes(std::size_t experts_per_shard,
+                                                std::size_t hidden_size,
+                                                std::size_t intermediate_size) {
+    // Per expert: gate + up + down
+    // gate: [hidden, intermediate] = hidden * intermediate / 2 bytes (INT4 packed)
+    // up:   [hidden, intermediate] = hidden * intermediate / 2 bytes
+    // down: [intermediate, hidden] = intermediate * hidden / 2 bytes
+    std::uint64_t gate_size = (static_cast<std::uint64_t>(hidden_size) * intermediate_size + 1) / 2;
+    std::uint64_t up_size = (static_cast<std::uint64_t>(hidden_size) * intermediate_size + 1) / 2;
+    std::uint64_t down_size = (static_cast<std::uint64_t>(intermediate_size) * hidden_size + 1) / 2;
+    std::uint64_t expert_size = gate_size + up_size + down_size;
+    
+    // Per shard: experts_per_shard experts
+    std::uint64_t shard_size = expert_size * experts_per_shard;
+    
+    // Add overhead for safetensors metadata and structure (estimate 5% overhead)
+    return shard_size + (shard_size / 20);
+}
 
 // ShardBuffer implementation
 ShardBuffer::ShardBuffer(std::size_t max_size)
@@ -107,6 +164,41 @@ void ExpertCache::evict_lru() {
     access_order_.erase(access_order_.begin());
 }
 
+// Calculate optimal shard buffer size
+std::size_t TieredMemory::calculate_shard_buffer_size(std::size_t num_shards,
+                                                       std::size_t experts_per_shard,
+                                                       std::size_t hidden_size,
+                                                       std::size_t intermediate_size) {
+    // Get system RAM
+    std::uint64_t total_ram = get_system_ram_bytes();
+    if (total_ram == 0) {
+        // Fallback to fixed size if RAM detection fails
+        return 16;
+    }
+    
+    // Calculate shard size
+    std::uint64_t shard_size = calculate_shard_size_bytes(experts_per_shard, hidden_size, intermediate_size);
+    if (shard_size == 0) {
+        return 16;  // Fallback
+    }
+    
+    // Use 73% of RAM for shards, leaving 27% for OS and other processes (more than 20% requirement)
+    std::uint64_t available_ram = static_cast<std::uint64_t>(std::floor(total_ram * 0.73));
+    
+    // Calculate how many shards can fit
+    std::size_t max_shards = static_cast<std::size_t>(available_ram / shard_size);
+    
+    // Don't exceed total number of shards
+    max_shards = std::min(max_shards, num_shards);
+    
+    // Ensure at least 1 shard (minimum)
+    if (max_shards == 0) {
+        max_shards = 1;
+    }
+    
+    return max_shards;
+}
+
 // TieredMemory implementation
 TieredMemory::TieredMemory(const std::filesystem::path& shard_dir,
                          std::size_t experts_per_shard,
@@ -120,7 +212,7 @@ TieredMemory::TieredMemory(const std::filesystem::path& shard_dir,
     , experts_per_shard_(experts_per_shard)
     , hidden_size_(hidden_size)
     , intermediate_size_(intermediate_size)
-    , shard_buffer_(16) {  // Circular buffer for top-16 shards
+    , shard_buffer_(calculate_shard_buffer_size(62, experts_per_shard, hidden_size, intermediate_size)) {
 }
 
 std::pair<void*, std::size_t> TieredMemory::get_shard_mmap(std::size_t shard_id) {

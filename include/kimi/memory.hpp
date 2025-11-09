@@ -18,6 +18,10 @@
 
 namespace kimi {
 
+/// Get system total RAM in bytes (cross-platform)
+/// Returns 0 if detection fails
+std::uint64_t get_system_ram_bytes();
+
 /// Expert weights structure (gate, up, down projections)
 struct ExpertWeights {
     std::unique_ptr<Int4Weight> gate;  // [hidden, intermediate] = [7168, 2048]
@@ -137,6 +141,13 @@ public:
                  std::size_t cache_size,
                  std::size_t hidden_size = 7168,
                  std::size_t intermediate_size = 2048);
+    
+    /// Calculate optimal shard buffer size based on available RAM
+    /// Uses 73% of RAM for shards, leaving 20%+ for OS
+    static std::size_t calculate_shard_buffer_size(std::size_t num_shards,
+                                                   std::size_t experts_per_shard,
+                                                   std::size_t hidden_size,
+                                                   std::size_t intermediate_size);
     
     // Non-copyable, movable
     TieredMemory(const TieredMemory&) = delete;
