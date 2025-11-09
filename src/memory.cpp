@@ -444,24 +444,33 @@ ExpertWeights TieredMemory::parse_expert_from_mmap(void* mmap_ptr, std::size_t f
         std::string expert_pattern = ".expert." + expert_str + ".";
         
         for (const auto& [name, entry] : entries) {
+            // Stricter validation: dimensions must match expected values (possibly transposed)
+            auto validate_dimensions = [](const SafeTensorEntry& e, std::size_t exp_rows, std::size_t exp_cols) -> bool {
+                if (e.shape.size() < 2) return false;
+                std::size_t r = e.shape[0];
+                std::size_t c = e.shape[1];
+                // Both dimensions must be in {exp_rows, exp_cols}
+                return (r == exp_rows || r == exp_cols) && (c == exp_rows || c == exp_cols);
+            };
+            
             if (gate_key.empty() && 
                 (name.find(experts_pattern + "gate_proj") != std::string::npos ||
                  name.find(expert_pattern + "gate_proj") != std::string::npos) &&
-                entry.shape.size() >= 2 && entry.shape[0] > 100 && entry.shape[1] > 100) {
+                validate_dimensions(entry, hidden_size, intermediate_size)) {
                 gate_key = name;
                 gate_rows = entry.shape[0];
                 gate_cols = entry.shape[1];
             } else if (up_key.empty() &&
                        (name.find(experts_pattern + "up_proj") != std::string::npos ||
                         name.find(expert_pattern + "up_proj") != std::string::npos) &&
-                       entry.shape.size() >= 2 && entry.shape[0] > 100 && entry.shape[1] > 100) {
+                       validate_dimensions(entry, hidden_size, intermediate_size)) {
                 up_key = name;
                 up_rows = entry.shape[0];
                 up_cols = entry.shape[1];
             } else if (down_key.empty() &&
                        (name.find(experts_pattern + "down_proj") != std::string::npos ||
                         name.find(expert_pattern + "down_proj") != std::string::npos) &&
-                       entry.shape.size() >= 2 && entry.shape[0] > 100 && entry.shape[1] > 100) {
+                       validate_dimensions(entry, intermediate_size, hidden_size)) {
                 down_key = name;
                 down_rows = entry.shape[0];
                 down_cols = entry.shape[1];
@@ -486,34 +495,34 @@ ExpertWeights TieredMemory::parse_expert_from_mmap(void* mmap_ptr, std::size_t f
             return std::make_unique<Int4Weight>(expected_rows, expected_cols);
         }
         
-        // Use dimensions from file (already extracted from mapping or entry)
-        std::size_t rows = file_rows;
-        std::size_t cols = file_cols;
+        // Validate dimensions from file before using them
+        // Both dimensions must be in {expected_rows, expected_cols} to be valid
+        bool file_dims_valid = (file_rows == expected_rows || file_rows == expected_cols) &&
+                            (file_cols == expected_rows || file_cols == expected_cols);
         
-        // PyTorch typically stores weights as [out_features, in_features]
-        // But we need [in_features, out_features] for our matrix multiplication
-        // Check if we need to transpose based on which dimension matches the input size
-        // For gate/up: input is [hidden=7168], so rows or cols should be 7168
-        // For down: input is [intermediate=2048], so rows or cols should be 2048
-        
-        // Determine if dimensions need to be swapped based on expected input size
-        // PyTorch stores weights as [out_features, in_features], but we need [in_features, out_features]
-        if (rows == expected_cols && cols == expected_rows) {
-            // Already transposed - swap
-            std::swap(rows, cols);
-        } else if (rows != expected_rows && cols == expected_rows) {
-            // Cols match input - might need transpose, but check if rows match output
-            if (rows == expected_cols) {
-                // Perfect transpose case
-                std::swap(rows, cols);
-            }
-        }
-        
-        // Final validation: ensure dimensions are reasonable
-        if (rows < 100 || cols < 100) {
-            // Suspiciously small - use expected
+        std::size_t rows, cols;
+        if (!file_dims_valid) {
+            // File dimensions are invalid (like [2048, 224]) - use expected dimensions
             rows = expected_rows;
             cols = expected_cols;
+        } else {
+            // File dimensions are valid - use them and handle transpose if needed
+            rows = file_rows;
+            cols = file_cols;
+            
+            // PyTorch typically stores weights as [out_features, in_features]
+            // But we need [in_features, out_features] for our matrix multiplication
+            // Check if we need to transpose based on which dimension matches the input size
+            if (rows == expected_cols && cols == expected_rows) {
+                // Already transposed - swap
+                std::swap(rows, cols);
+            } else if (rows != expected_rows && cols == expected_rows) {
+                // Cols match input - might need transpose, but check if rows match output
+                if (rows == expected_cols) {
+                    // Perfect transpose case
+                    std::swap(rows, cols);
+                }
+            }
         }
         
         auto weight = std::make_unique<Int4Weight>(rows, cols);

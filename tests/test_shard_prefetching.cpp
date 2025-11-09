@@ -24,53 +24,7 @@ static void create_test_shard(const std::filesystem::path& path) {
     ofs.write(reinterpret_cast<const char*>(dummy.data()), dummy.size());
 }
 
-TEST(ShardBufferTest, Construction) {
-    ShardBuffer buffer(10);
-    EXPECT_EQ(buffer.max_size(), 10);
-    EXPECT_EQ(buffer.size(), 0);
-}
-
-TEST(ShardBufferTest, AddShard) {
-    ShardBuffer buffer(3);
-    
-    buffer.add(0);
-    EXPECT_TRUE(buffer.contains(0));
-    EXPECT_EQ(buffer.size(), 1);
-    
-    buffer.add(1);
-    buffer.add(2);
-    EXPECT_EQ(buffer.size(), 3);
-    EXPECT_TRUE(buffer.contains(0));
-    EXPECT_TRUE(buffer.contains(1));
-    EXPECT_TRUE(buffer.contains(2));
-}
-
-TEST(ShardBufferTest, FIFO_Eviction) {
-    ShardBuffer buffer(2);
-    
-    buffer.add(0);
-    buffer.add(1);
-    EXPECT_TRUE(buffer.contains(0));
-    EXPECT_TRUE(buffer.contains(1));
-    
-    // Adding third shard should evict oldest (0)
-    buffer.add(2);
-    EXPECT_FALSE(buffer.contains(0));  // Evicted
-    EXPECT_TRUE(buffer.contains(1));
-    EXPECT_TRUE(buffer.contains(2));
-}
-
-TEST(ShardBufferTest, NoDuplicate) {
-    ShardBuffer buffer(3);
-    
-    buffer.add(0);
-    buffer.add(1);
-    buffer.add(0);  // Duplicate
-    
-    EXPECT_EQ(buffer.size(), 2);  // Should not add duplicate
-    EXPECT_TRUE(buffer.contains(0));
-    EXPECT_TRUE(buffer.contains(1));
-}
+// Note: ShardBuffer tests are in test_memory.cpp to avoid duplicates
 
 TEST(ShardPrefetchMetricsTest, HitRate) {
     ShardPrefetchMetrics metrics;
