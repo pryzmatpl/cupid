@@ -9,6 +9,7 @@
 #include <list>
 #include <unordered_set>
 #include <cmath>
+#include <limits>
 
 #ifdef _WIN32
 #include <windows.h>
@@ -289,56 +290,191 @@ std::pair<void*, std::size_t> TieredMemory::get_shard_mmap(std::size_t shard_id)
     return {mmap_ptr, file_size};
 }
 
-ExpertWeights TieredMemory::parse_expert_from_mmap(void* mmap_ptr, std::size_t file_size, std::size_t expert_in_shard,
-                                                    std::size_t hidden_size, std::size_t intermediate_size) {
+std::unordered_map<std::size_t, TieredMemory::ExpertKeyMapping> 
+TieredMemory::analyze_shard_structure(std::size_t shard_id) {
+    std::unordered_map<std::size_t, ExpertKeyMapping> mapping;
+    
+    // Get shard mmap
+    auto [mmap_ptr, file_size] = get_shard_mmap(shard_id);
     const std::uint8_t* data = static_cast<const std::uint8_t*>(mmap_ptr);
     auto entries = parse_safetensors_header(data, file_size);
     
-    // Find expert weights (gate, up, down projections)
-    // Pattern: layers.{layer_idx}.mlp.experts.{expert_idx}.gate_proj.weight
-    // Try multiple patterns: expert might be in different layers
-    std::string gate_key, up_key, down_key;
-    std::string expert_str = std::to_string(expert_in_shard);
+    // Analyze all entries to find expert patterns
+    // We'll look for patterns like:
+    // - layers.{layer}.mlp.experts.{expert}.gate_proj.weight
+    // - model.layers.{layer}.mlp.experts.{expert}.gate_proj.weight
+    // - etc.
     
     for (const auto& [name, entry] : entries) {
-        // Try patterns: experts.{idx}, expert.{idx}
-        // Be more specific to avoid matching wrong tensors (e.g., biases, other layers)
+        // Look for gate_proj, up_proj, down_proj patterns
+        std::size_t gate_pos = name.find("gate_proj");
+        std::size_t up_pos = name.find("up_proj");
+        std::size_t down_pos = name.find("down_proj");
+        
+        if (gate_pos == std::string::npos && up_pos == std::string::npos && down_pos == std::string::npos) {
+            continue;  // Not an expert weight
+        }
+        
+        // Skip biases (usually named .bias)
+        if (name.find(".bias") != std::string::npos) {
+            continue;
+        }
+        
+        // Extract expert index from the name
+        // Try to find patterns like: experts.{idx} or expert.{idx}
+        std::size_t expert_idx = std::numeric_limits<std::size_t>::max();
+        
+        // Try ".experts.{idx}." pattern
+        std::size_t experts_pos = name.find(".experts.");
+        if (experts_pos != std::string::npos) {
+            std::size_t start = experts_pos + 9;  // After ".experts."
+            std::size_t end = name.find(".", start);
+            if (end == std::string::npos) {
+                end = name.find("_", start);
+            }
+            if (end != std::string::npos) {
+                std::string idx_str = name.substr(start, end - start);
+                try {
+                    expert_idx = std::stoull(idx_str);
+                } catch (...) {
+                    // Not a number, skip
+                }
+            }
+        }
+        
+        // Try ".expert.{idx}." pattern (singular)
+        if (expert_idx == std::numeric_limits<std::size_t>::max()) {
+            std::size_t expert_pos = name.find(".expert.");
+            if (expert_pos != std::string::npos) {
+                std::size_t start = expert_pos + 8;  // After ".expert."
+                std::size_t end = name.find(".", start);
+                if (end == std::string::npos) {
+                    end = name.find("_", start);
+                }
+                if (end != std::string::npos) {
+                    std::string idx_str = name.substr(start, end - start);
+                    try {
+                        expert_idx = std::stoull(idx_str);
+                    } catch (...) {
+                        // Not a number, skip
+                    }
+                }
+            }
+        }
+        
+        if (expert_idx == std::numeric_limits<std::size_t>::max()) {
+            continue;  // Couldn't extract expert index
+        }
+        
+        // Validate shape is 2D
+        if (entry.shape.size() < 2) {
+            continue;
+        }
+        
+        // Store the mapping
+        auto& expert_map = mapping[expert_idx];
+        
+        if (gate_pos != std::string::npos) {
+            expert_map.gate_key = name;
+            expert_map.gate_rows = entry.shape[0];
+            expert_map.gate_cols = entry.shape[1];
+        } else if (up_pos != std::string::npos) {
+            expert_map.up_key = name;
+            expert_map.up_rows = entry.shape[0];
+            expert_map.up_cols = entry.shape[1];
+        } else if (down_pos != std::string::npos) {
+            expert_map.down_key = name;
+            expert_map.down_rows = entry.shape[0];
+            expert_map.down_cols = entry.shape[1];
+        }
+    }
+    
+    return mapping;
+}
+
+ExpertWeights TieredMemory::parse_expert_from_mmap(void* mmap_ptr, std::size_t file_size, std::size_t shard_id,
+                                                    std::size_t expert_in_shard, std::size_t hidden_size, std::size_t intermediate_size) {
+    const std::uint8_t* data = static_cast<const std::uint8_t*>(mmap_ptr);
+    auto entries = parse_safetensors_header(data, file_size);
+    
+    // Get or build expert key mapping for this shard
+    std::shared_lock<std::shared_mutex> key_lock(key_cache_mutex_);
+    auto shard_it = shard_key_cache_.find(shard_id);
+    std::unordered_map<std::size_t, ExpertKeyMapping> expert_mapping;
+    
+    if (shard_it == shard_key_cache_.end()) {
+        key_lock.unlock();
+        // Analyze structure and cache it
+        expert_mapping = analyze_shard_structure(shard_id);
+        std::unique_lock<std::shared_mutex> write_lock(key_cache_mutex_);
+        shard_key_cache_[shard_id] = expert_mapping;
+    } else {
+        expert_mapping = shard_it->second;
+        key_lock.unlock();
+    }
+    
+    // Use cached mapping or fallback to pattern matching
+    std::string gate_key, up_key, down_key;
+    std::size_t gate_rows = hidden_size, gate_cols = intermediate_size;
+    std::size_t up_rows = hidden_size, up_cols = intermediate_size;
+    std::size_t down_rows = intermediate_size, down_cols = hidden_size;
+    
+    if (expert_mapping.find(expert_in_shard) != expert_mapping.end()) {
+        // Use cached mapping
+        const auto& mapping = expert_mapping[expert_in_shard];
+        gate_key = mapping.gate_key;
+        up_key = mapping.up_key;
+        down_key = mapping.down_key;
+        if (mapping.gate_rows > 0) {
+            gate_rows = mapping.gate_rows;
+            gate_cols = mapping.gate_cols;
+        }
+        if (mapping.up_rows > 0) {
+            up_rows = mapping.up_rows;
+            up_cols = mapping.up_cols;
+        }
+        if (mapping.down_rows > 0) {
+            down_rows = mapping.down_rows;
+            down_cols = mapping.down_cols;
+        }
+    } else {
+        // Fallback: pattern matching (original logic)
+        std::string expert_str = std::to_string(expert_in_shard);
         std::string experts_pattern = ".experts." + expert_str + ".";
         std::string expert_pattern = ".expert." + expert_str + ".";
         
-        if (gate_key.empty()) {
-            if (name.find(experts_pattern + "gate_proj") != std::string::npos ||
-                name.find(expert_pattern + "gate_proj") != std::string::npos) {
-                // Validate it's a weight (not bias) - should have 2D shape
-                if (entry.shape.size() >= 2 && entry.shape[0] > 10 && entry.shape[1] > 10) {
-                    gate_key = name;
-                }
-            }
-        }
-        
-        if (up_key.empty()) {
-            if (name.find(experts_pattern + "up_proj") != std::string::npos ||
-                name.find(expert_pattern + "up_proj") != std::string::npos) {
-                if (entry.shape.size() >= 2 && entry.shape[0] > 10 && entry.shape[1] > 10) {
-                    up_key = name;
-                }
-            }
-        }
-        
-        if (down_key.empty()) {
-            if (name.find(experts_pattern + "down_proj") != std::string::npos ||
-                name.find(expert_pattern + "down_proj") != std::string::npos) {
-                if (entry.shape.size() >= 2 && entry.shape[0] > 10 && entry.shape[1] > 10) {
-                    down_key = name;
-                }
+        for (const auto& [name, entry] : entries) {
+            if (gate_key.empty() && 
+                (name.find(experts_pattern + "gate_proj") != std::string::npos ||
+                 name.find(expert_pattern + "gate_proj") != std::string::npos) &&
+                entry.shape.size() >= 2 && entry.shape[0] > 100 && entry.shape[1] > 100) {
+                gate_key = name;
+                gate_rows = entry.shape[0];
+                gate_cols = entry.shape[1];
+            } else if (up_key.empty() &&
+                       (name.find(experts_pattern + "up_proj") != std::string::npos ||
+                        name.find(expert_pattern + "up_proj") != std::string::npos) &&
+                       entry.shape.size() >= 2 && entry.shape[0] > 100 && entry.shape[1] > 100) {
+                up_key = name;
+                up_rows = entry.shape[0];
+                up_cols = entry.shape[1];
+            } else if (down_key.empty() &&
+                       (name.find(experts_pattern + "down_proj") != std::string::npos ||
+                        name.find(expert_pattern + "down_proj") != std::string::npos) &&
+                       entry.shape.size() >= 2 && entry.shape[0] > 100 && entry.shape[1] > 100) {
+                down_key = name;
+                down_rows = entry.shape[0];
+                down_cols = entry.shape[1];
             }
         }
     }
     
     // Helper to create Int4Weight from safetensors entry
-    auto create_weight = [&](const std::string& key, std::size_t expected_rows, std::size_t expected_cols, const std::string& weight_name) -> std::unique_ptr<Int4Weight> {
+    // Now uses actual dimensions from the file
+    auto create_weight = [&](const std::string& key, std::size_t file_rows, std::size_t file_cols, 
+                            std::size_t expected_rows, std::size_t expected_cols, const std::string& weight_name) -> std::unique_ptr<Int4Weight> {
         if (key.empty() || entries.find(key) == entries.end()) {
-            // Fallback: create placeholder with correct dimensions
+            // Key not found - use expected dimensions
             return std::make_unique<Int4Weight>(expected_rows, expected_cols);
         }
         
@@ -350,33 +486,36 @@ ExpertWeights TieredMemory::parse_expert_from_mmap(void* mmap_ptr, std::size_t f
             return std::make_unique<Int4Weight>(expected_rows, expected_cols);
         }
         
-        std::size_t rows = entry.shape[0];
-        std::size_t cols = entry.shape[1];
+        // Use dimensions from file (already extracted from mapping or entry)
+        std::size_t rows = file_rows;
+        std::size_t cols = file_cols;
         
-        // Validate dimensions are reasonable (not too small)
+        // PyTorch typically stores weights as [out_features, in_features]
+        // But we need [in_features, out_features] for our matrix multiplication
+        // Check if we need to transpose based on which dimension matches the input size
+        // For gate/up: input is [hidden=7168], so rows or cols should be 7168
+        // For down: input is [intermediate=2048], so rows or cols should be 2048
+        
+        // Determine if dimensions need to be swapped based on expected input size
+        bool needs_transpose = false;
+        if (rows == expected_cols && cols == expected_rows) {
+            // Already transposed - swap
+            std::swap(rows, cols);
+            needs_transpose = true;
+        } else if (rows != expected_rows && cols == expected_rows) {
+            // Cols match input - might need transpose, but check if rows match output
+            if (rows == expected_cols) {
+                // Perfect transpose case
+                std::swap(rows, cols);
+                needs_transpose = true;
+            }
+        }
+        
+        // Final validation: ensure dimensions are reasonable
         if (rows < 100 || cols < 100) {
-            // Suspiciously small dimensions - use expected dimensions
+            // Suspiciously small - use expected
             rows = expected_rows;
             cols = expected_cols;
-        } else {
-            // PyTorch stores weights as [out_features, in_features], but we need [in_features, out_features]
-            // Check if dimensions are transposed and fix if needed
-            if (rows == expected_cols && cols == expected_rows) {
-                // Dimensions are transposed - swap them
-                std::swap(rows, cols);
-            } else if (rows != expected_rows || cols != expected_cols) {
-                // Dimensions don't match exactly
-                // If one dimension matches the expected input size, we can still use it
-                // Otherwise, use expected dimensions as fallback
-                bool rows_match_input = (rows == expected_rows || rows == expected_cols);
-                bool cols_match_input = (cols == expected_rows || cols == expected_cols);
-                
-                if (!rows_match_input && !cols_match_input) {
-                    // Neither dimension matches - use expected dimensions
-                    rows = expected_rows;
-                    cols = expected_cols;
-                }
-            }
         }
         
         auto weight = std::make_unique<Int4Weight>(rows, cols);
@@ -396,13 +535,13 @@ ExpertWeights TieredMemory::parse_expert_from_mmap(void* mmap_ptr, std::size_t f
         return weight;
     };
     
-    // Load all three weights with correct dimensions
+    // Load all three weights using actual dimensions from file
     // gate: [hidden, intermediate] - expects input [hidden], outputs [intermediate]
     // up:   [hidden, intermediate] - expects input [hidden], outputs [intermediate]
     // down: [intermediate, hidden] - expects input [intermediate], outputs [hidden]
-    auto gate = create_weight(gate_key, hidden_size, intermediate_size, "gate");
-    auto up = create_weight(up_key, hidden_size, intermediate_size, "up");
-    auto down = create_weight(down_key, intermediate_size, hidden_size, "down");
+    auto gate = create_weight(gate_key, gate_rows, gate_cols, hidden_size, intermediate_size, "gate");
+    auto up = create_weight(up_key, up_rows, up_cols, hidden_size, intermediate_size, "up");
+    auto down = create_weight(down_key, down_rows, down_cols, intermediate_size, hidden_size, "down");
     
     return ExpertWeights(std::move(gate), std::move(up), std::move(down));
 }
@@ -452,7 +591,7 @@ const ExpertWeights* TieredMemory::load_expert(std::size_t expert_id) {
     
     // Load from L2 (mmap) - shard may already be mmapped if in buffer
     auto [mmap_ptr, file_size] = get_shard_mmap(shard_id);
-    ExpertWeights weights = parse_expert_from_mmap(mmap_ptr, file_size, expert_in_shard, hidden_size_, intermediate_size_);
+    ExpertWeights weights = parse_expert_from_mmap(mmap_ptr, file_size, shard_id, expert_in_shard, hidden_size_, intermediate_size_);
     
     // Insert into L1 cache
     auto weights_ptr = std::make_unique<ExpertWeights>(std::move(weights));

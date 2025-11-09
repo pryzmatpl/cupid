@@ -204,11 +204,30 @@ private:
     std::pair<void*, std::size_t> get_shard_mmap(std::size_t shard_id);
     
     /// Parse safetensors and extract expert weights (gate, up, down)
-    ExpertWeights parse_expert_from_mmap(void* mmap_ptr, std::size_t file_size, std::size_t expert_in_shard,
-                                         std::size_t hidden_size, std::size_t intermediate_size);
+    ExpertWeights parse_expert_from_mmap(void* mmap_ptr, std::size_t file_size, std::size_t shard_id,
+                                         std::size_t expert_in_shard, std::size_t hidden_size, std::size_t intermediate_size);
     
     /// Load shard into buffer (internal helper)
     void load_shard_into_buffer(std::size_t shard_id);
+    
+    /// Analyze safetensors file structure and build expert key mapping
+    /// Returns map: expert_index -> {gate_key, up_key, down_key}
+    struct ExpertKeyMapping {
+        std::string gate_key;
+        std::string up_key;
+        std::string down_key;
+        std::size_t gate_rows = 0;
+        std::size_t gate_cols = 0;
+        std::size_t up_rows = 0;
+        std::size_t up_cols = 0;
+        std::size_t down_rows = 0;
+        std::size_t down_cols = 0;
+    };
+    std::unordered_map<std::size_t, ExpertKeyMapping> analyze_shard_structure(std::size_t shard_id);
+    
+    /// Cache for expert key mappings per shard
+    mutable std::unordered_map<std::size_t, std::unordered_map<std::size_t, ExpertKeyMapping>> shard_key_cache_;
+    mutable std::shared_mutex key_cache_mutex_;
 };
 
 }  // namespace kimi
