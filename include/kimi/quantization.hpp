@@ -100,7 +100,10 @@ struct Int4Weight {
         } else if (w->cols == static_cast<std::size_t>(x.size())) {
             return w_mat * x;
         } else {
-            throw std::runtime_error("Int4Weight::dequant_matmul: dimension mismatch");
+            std::string error_msg = "Int4Weight::dequant_matmul: dimension mismatch. "
+                                  "Input size: " + std::to_string(x.size()) + 
+                                  ", Weight shape: [" + std::to_string(w->rows) + ", " + std::to_string(w->cols) + "]";
+            throw std::runtime_error(error_msg);
         }
     }
 };
