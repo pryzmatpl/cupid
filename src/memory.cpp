@@ -335,6 +335,14 @@ std::pair<void*, std::size_t> TieredMemory::get_shard_mmap(std::size_t shard_id)
     return {mmap_ptr, file_size};
 }
 
+void TieredMemory::track_external_allocation(std::uint64_t bytes) {
+    current_memory_usage_ += bytes;
+}
+
+void TieredMemory::untrack_external_allocation(std::uint64_t bytes) {
+    current_memory_usage_ -= bytes;
+}
+
 void TieredMemory::evict_old_mmaps() {
     std::unique_lock<std::shared_mutex> lock(mmap_mutex_);
     

@@ -1,5 +1,6 @@
 #include "kimi/attention.hpp"
 #include "kimi/config.hpp"
+#include "kimi/memory.hpp"
 #include <cmath>
 #include <algorithm>
 #include <tbb/parallel_reduce.h>
@@ -13,10 +14,20 @@ MlaAttention::MlaAttention(const KimiConfig& config)
     , rope_theta_(config.rope_theta) {
     
     // Initialize projection weights [7168, 7168]
+    // CRITICAL: Each matrix is 7168 * 7168 * 4 bytes = ~205MB
+    // 4 matrices = ~820MB per layer
+    // These should ideally be loaded from shards, not allocated here
+    // For now, zero-initialize (weights should come from model files)
+    std::uint64_t attn_weight_size = static_cast<std::uint64_t>(config.hidden_size) * config.hidden_size * sizeof(float) * 4;  // 4 matrices
+    
     wq_ = Eigen::MatrixXf::Zero(config.hidden_size, config.hidden_size);
     wk_ = Eigen::MatrixXf::Zero(config.hidden_size, config.hidden_size);
     wv_ = Eigen::MatrixXf::Zero(config.hidden_size, config.hidden_size);
     wo_ = Eigen::MatrixXf::Zero(config.hidden_size, config.hidden_size);
+    
+    // NOTE: Attention weights are currently zero-initialized and not tracked
+    // In production, these should be loaded from shards on-demand
+    // Tracking them would require passing memory manager to attention constructor
 }
 
 // RoPE implementation moved to rope.cpp

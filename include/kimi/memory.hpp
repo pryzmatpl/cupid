@@ -174,6 +174,12 @@ public:
     /// Get maximum allowed memory in bytes
     std::uint64_t get_max_memory() const { return max_memory_bytes_; }
     
+    /// Track external allocation (e.g., embeddings, KV cache)
+    void track_external_allocation(std::uint64_t bytes);
+    
+    /// Untrack external allocation
+    void untrack_external_allocation(std::uint64_t bytes);
+    
     /// Evict old mmaps if over limit
     void evict_old_mmaps();
     

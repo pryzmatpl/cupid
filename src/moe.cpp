@@ -1,5 +1,6 @@
 #include "kimi/moe.hpp"
 #include "kimi/config.hpp"
+#include "kimi/memory.hpp"
 #include <algorithm>
 #include <cmath>
 #include <queue>
@@ -12,6 +13,10 @@ namespace kimi {
 MoERouter::MoERouter(std::size_t hidden_size, std::size_t num_experts)
     : gate_weight_(Eigen::MatrixXf::Zero(hidden_size, num_experts))
     , temperature_(1.0f) {
+    // Router weight: [hidden, num_experts] = 7168 * 384 * 4 bytes = ~11MB per layer
+    // 61 layers = ~671MB total
+    // NOTE: Currently zero-initialized, should be loaded from shards
+    // Not tracked in memory system (would require memory manager parameter)
 }
 
 std::pair<std::array<int, 8>, std::array<float, 8>>

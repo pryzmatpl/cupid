@@ -127,6 +127,26 @@ KimiModel::KimiModel()
         gpu_memory
     );
     
+    // Calculate attention + router weight sizes per layer
+    // Attention: 4 * [7168, 7168] = ~820MB per layer
+    // Router: [7168, 384] = ~11MB per layer
+    std::uint64_t attn_size_per_layer = static_cast<std::uint64_t>(config_.hidden_size) * config_.hidden_size * sizeof(float) * 4;
+    std::uint64_t router_size_per_layer = static_cast<std::uint64_t>(config_.hidden_size) * config_.num_experts * sizeof(float);
+    std::uint64_t layer_weights_size = attn_size_per_layer + router_size_per_layer;
+    std::uint64_t total_layer_weights = layer_weights_size * config_.num_hidden_layers;
+    
+    // Check memory limit BEFORE allocating layers
+    if (memory_) {
+        std::uint64_t current = memory_->get_current_memory_usage();
+        std::uint64_t max_mem = memory_->get_max_memory();
+        if (current + total_layer_weights > max_mem) {
+            throw std::runtime_error("Cannot allocate layer weights: would exceed memory limit (" + 
+                                    std::to_string(current) + " + " + std::to_string(total_layer_weights) + 
+                                    " > " + std::to_string(max_mem) + ")");
+        }
+        memory_->track_external_allocation(total_layer_weights);
+    }
+    
     // Initialize layers with GPU compute
     layers_.reserve(config_.num_hidden_layers);
     for (std::size_t i = 0; i < config_.num_hidden_layers; ++i) {
@@ -146,6 +166,22 @@ void KimiModel::load(const std::filesystem::path& dir) {
     }
     
     memory_ = std::make_shared<TieredMemory>(dir, experts_per_shard, 32, config_.hidden_size, config_.intermediate_size, gpu_memory);
+    
+    // Calculate attention + router weight sizes per layer
+    std::uint64_t attn_size_per_layer = static_cast<std::uint64_t>(config_.hidden_size) * config_.hidden_size * sizeof(float) * 4;
+    std::uint64_t router_size_per_layer = static_cast<std::uint64_t>(config_.hidden_size) * config_.num_experts * sizeof(float);
+    std::uint64_t layer_weights_size = attn_size_per_layer + router_size_per_layer;
+    std::uint64_t total_layer_weights = layer_weights_size * config_.num_hidden_layers;
+    
+    // Check memory limit BEFORE allocating layers
+    if (memory_) {
+        std::uint64_t current = memory_->get_current_memory_usage();
+        std::uint64_t max_mem = memory_->get_max_memory();
+        if (current + total_layer_weights > max_mem) {
+            throw std::runtime_error("Cannot allocate layer weights: would exceed memory limit");
+        }
+        memory_->track_external_allocation(total_layer_weights);
+    }
     
     // Reinitialize layers with GPU compute
     layers_.clear();
@@ -194,8 +230,27 @@ void KimiModel::load(const std::filesystem::path& dir) {
     }
     
     // Initialize embeddings [vocab, hidden]
+    // CRITICAL: This is ~4.5GB (160K * 7168 * 4 bytes) - must be tracked!
+    std::uint64_t embed_size = static_cast<std::uint64_t>(config_.vocab_size) * config_.hidden_size * sizeof(float);
+    
+    // Check memory limit BEFORE allocating
+    if (memory_) {
+        std::uint64_t current = memory_->get_current_memory_usage();
+        std::uint64_t max_mem = memory_->get_max_memory();
+        if (current + embed_size > max_mem) {
+            throw std::runtime_error("Cannot allocate embeddings: would exceed memory limit (" + 
+                                    std::to_string(current) + " + " + std::to_string(embed_size) + 
+                                    " > " + std::to_string(max_mem) + ")");
+        }
+    }
+    
     embed_ = Eigen::MatrixXf::Zero(config_.vocab_size, config_.hidden_size);
-    lm_head_ = embed_;  // Tied weights
+    lm_head_ = embed_;  // Tied weights (shared, not duplicated)
+    
+    // Track embedding memory
+    if (memory_) {
+        memory_->track_external_allocation(embed_size);
+    }
     
     // Initialize layers
     layers_.reserve(config_.num_hidden_layers);
@@ -265,7 +320,22 @@ GenerationOutput KimiModel::generate(const std::string& prompt, int max_tokens, 
     Eigen::VectorXf h = embed_.row(first_token).cast<float>();
     
     // Initialize KV cache
-    KVCache kv(256 * 1024);  // 256K context
+    // CRITICAL: Must be reasonable size and tracked!
+    // 32K tokens = 32K * 7168 * 4 bytes * 2 (K+V) = ~1.8GB
+    const std::size_t kv_capacity = 32 * 1024;  // 32K tokens (reasonable)
+    std::uint64_t kv_size = static_cast<std::uint64_t>(kv_capacity) * config_.hidden_size * sizeof(float) * 2;  // K + V
+    
+    // Check memory limit BEFORE allocating KV cache
+    if (memory_) {
+        std::uint64_t current = memory_->get_current_memory_usage();
+        std::uint64_t max_mem = memory_->get_max_memory();
+        if (current + kv_size > max_mem) {
+            throw std::runtime_error("Cannot allocate KV cache: would exceed memory limit");
+        }
+        memory_->track_external_allocation(kv_size);
+    }
+    
+    KVCache kv(kv_capacity);
     
     std::vector<int> output_ids;
     output_ids.reserve(max_tokens);
